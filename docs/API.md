@@ -87,7 +87,9 @@ Either way, the phone side is the Net Mike app in `phoneapp/`, unchanged.
 | libdatachannel 0.25 | WebRTC data channels, and the WebSocket client | `find_package(LibDataChannel 0.25 CONFIG)` | Downloaded (Debian does not package it) |
 | nlohmann/json 3.11 | Signalling and control messages | `find_package(nlohmann_json 3.11 CONFIG)` | Downloaded |
 | Opus 1.3 or later | Decoding audio mode | pkg-config `opus` | Downloaded |
-| Avahi client | mDNS discovery (Linux) | pkg-config `avahi-client` | Built without mDNS: only `HubOptions::manualPeers` addresses are used |
+| Avahi client | mDNS discovery (Linux) | pkg-config `avahi-client` | Built without mDNS: phones are found only by the fallback network scan and `HubOptions::manualPeers` |
+| DNS-SD in `dnsapi.dll` | mDNS discovery (Windows 10 version 1809 or later). **NOT tested yet.** | Part of Windows; loaded at run time | On older Windows, no mDNS: the fallback network scan and `manualPeers` only |
+| `ws2_32`, `iphlpapi` | The fallback network scan (Windows) | Part of Windows | |
 | Threads | | `find_package(Threads)` | |
 
 Each download is a fixed release archive fetched over HTTPS, and its SHA-256 is checked before it is used (see
@@ -347,6 +349,7 @@ class Hub {
 	HubView view() const;
 	std::optional<PitchPoint> latestPitch(std::size_t slot) const;
 	std::string slotColour(std::size_t slot) const;
+	void scanNow();
 };
 ```
 
@@ -355,6 +358,7 @@ class Hub {
 | `kMaxSlots` | The most slots a hub has (11, as many as Performous has microphones). Larger counts are cut to this. |
 | `kDefaultColour` | Blue: given to a phone that asks for no colour, or not as `#rrggbb`. |
 | `Hub(options)` | Starts the hub: mDNS browsing (if `options.mdns`), the worker thread, and connecting to phones as soon as there are slots. May throw `std::exception`. |
+| `scanNow()` | Runs the fallback network scan now ([8.2.1](#821-fallback-scanning-the-network)), unless one is running, whatever mDNS has found: for a "Find microphones" button. Asynchronous; logged. |
 | `~Hub()` | Stops discovery, closes every connection (telling `onPlayer` each player left), joins the worker thread. |
 | `setSlotCount(n)` | Accept `n` phones at once (0 to `kMaxSlots`; 0: none). Lowering it disconnects the phones in slots `n` and above. Asynchronous. |
 | `setReservedColours(c)` | Replaces `HubOptions::reservedColours`, for phones that connect from now on. Asynchronous. |
@@ -366,12 +370,12 @@ class Hub {
 
 Slots are 0-based in the API. They are shown and sent on the wire 1-based.
 
-**Threading.** One worker thread owns all connection state. libdatachannel's and Avahi's callbacks only queue work
-for it.
+**Threading.** One worker thread owns all connection state. libdatachannel's and the mDNS service's callbacks only
+queue work for it. A fallback network scan runs on a thread of its own and hands its result to the worker.
 
 | Call | From which thread |
 |---|---|
-| `setSlotCount`, `setReservedColours`, `setMode` | Any. They queue the change for the worker thread, which makes it at once. |
+| `setSlotCount`, `setReservedColours`, `setMode`, `scanNow` | Any. They queue the change for the worker thread, which makes it at once. |
 | `view`, `latestPitch`, `slotColour` | Any |
 | `mixAudio` | One thread at a time (the audio callback). It holds a lock only briefly. |
 | `HubOptions::log` | Called from the worker thread, and from the thread that constructs or destroys the hub (for "starting" and "stopped" lines). |
@@ -382,8 +386,9 @@ for it.
 | Field | Default | Description |
 |---|---|---|
 | `std::string pairingCode` | | The pairing code, normalised (26 characters, as `generatePairingCode()` or `normalisePairingCode()` return it). Required. |
-| `std::vector<std::pair<std::string, std::uint16_t>> manualPeers` | empty | Phones to connect to besides those mDNS finds: numeric local addresses and ports. For platforms without mDNS, and for testing. |
+| `std::vector<std::pair<std::string, std::uint16_t>> manualPeers` | empty | Phones to connect to besides those mDNS finds: numeric local addresses and ports. For testing. |
 | `bool mdns` | `true` | Look for phones with mDNS |
+| `bool scanFallback` | `true` | Whether the hub may scan the local network for phones by itself while mDNS has found none and a slot is free: a last resort ([8.2.1](#821-fallback-scanning-the-network)). `scanNow()` works either way. |
 | `std::size_t initialSlots` | `0` | Slots at start. 0 accepts no phones. |
 | `std::vector<std::uint32_t> reservedColours` | empty | Colours (`0xRRGGBB`) other microphones show; phones are kept apart from them |
 | `std::function<void(std::string const&)> log` | none | Log lines |
@@ -406,8 +411,8 @@ for it.
 | `slotCount` | Slots accepted now |
 | `slots` | One `SlotView` per slot |
 | `pairingCode` | Formatted for display (`XXXX-XXXX-...`) |
-| `discovery` | One line on discovery: `"mDNS: browsing for _netmike._tcp"`, `"mDNS off"`, or why mDNS is unavailable |
-| `peersKnown` | Phones currently known (advertised or given in `manualPeers`) |
+| `discovery` | One line on discovery: `"mDNS: browsing for _netmike._tcp"`, `"mDNS off"`, or why mDNS is unavailable; then, once the fallback scan has run, `"; fallback network scan running"` or `"; fallback network scan found N, S s ago"` |
+| `peersKnown` | Phones currently known (advertised, found by the fallback scan, or given in `manualPeers`) |
 
 `SlotView`:
 
@@ -587,8 +592,34 @@ the reference hub:
 - Resolving can fail when a reply is lost: try again (the reference hub tries 3 times).
 
 Use the operating system's mDNS service (Avahi, Bonjour, Windows DNS-SD), not a responder of your own: the system's
-already has a firewall allowance. Without mDNS, connect to an address and port the user types; the app shows its
-addresses.
+already has a firewall allowance.
+
+The reference hub uses Avahi on Linux and, on Windows, `DnsServiceBrowse` and `DnsServiceResolve` (Windows 10
+version 1809 or later, loaded from `dnsapi.dll` at run time). **The Windows code is NOT tested yet.** Windows does
+not report a service going away, so it restarts the browse every 15 s and forgets a phone not heard from for 50 s
+(or at once, if the phone sends an mDNS goodbye). macOS (`dns_sd`) is not done yet.
+
+#### 8.2.1 Fallback: scanning the network
+
+mDNS does not always get through: some routers, mesh systems and guest networks drop its multicast traffic, and a
+platform may have no mDNS service. A user cannot be expected to find and type in the phone's address, so the
+reference hub has a last resort: it tries TCP port 47300 on every address of the local network.
+
+Scanning a network is not what good software does: it touches every device on the network, most of which have
+nothing to do with Net Mike, and network monitoring tools may flag it. A hub that scans should keep it to the
+minimum. The reference hub (`hub/network_scan.hh`, `HubOptions::scanFallback`):
+
+| Rule | Reference hub |
+|---|---|
+| When | Only while a slot is free and mDNS has found no phone at all (mDNS off, unavailable, or blocked). First after 10 s, then 30 s, 1 minute, and every 2 minutes after the scan before. Stops as soon as mDNS finds a phone or every slot is taken. Or when the game asks (`Hub::scanNow()`). |
+| Where | IPv4 interfaces that are up, not loopback, with a private address (10/8, 172.16/12, 192.168/16). Never link-local or public addresses. A network larger than /24: only the /24 around the hub's own address. At most 1024 addresses in all. The hub's own address is included (a phone app running on the same computer). |
+| What | A TCP connection attempt to port 47300, closed at once: no data is sent. 64 attempts at a time, each given 1 s. About 4 s for a /24. No other port, no ICMP. |
+| Then | An open port is only a candidate. The hub connects to it as to any phone; the phone's first message (`challenge`, or an `error` such as `busy`) shows it is a Net Mike. Anything else is dropped and not tried again for 10 minutes. A candidate the next scan does not find again is forgotten. |
+| Logged | Every run: why it ran, each network and how many addresses, how long it took, what answered, and when the next scan will be. |
+
+A phone that could not get port 47300 (another app had it) uses another port, which a scan cannot find. mDNS
+still finds it. A bare connection that is closed without a TLS handshake does not disturb the phone: it starts a
+session only once a WebSocket opens.
 
 ### 8.3 The pairing code and pairing URI
 

@@ -62,7 +62,13 @@ and move 0.7 semitones from the sounding note, so vibrato does not retrigger it)
 is damped 80 ms after the tone stops. Audio > Piano on/off (or `--no-piano` at start) switches it; Speakers off silences
 it too. With speakers near a phone, the phone can pick up the piano and send it back as pitch.
 
-Without mDNS: `testhub --no-mdns --peer 192.168.1.20:47300`.
+Finding phones: by mDNS (Avahi on Linux; on Windows the system's DNS-SD, Windows 10 version 1809 or later, NOT
+tested yet). When mDNS has found no phone for 10 s and a slot is free, testhub falls back to scanning the local network
+for port 47300, again after 30 s, 1 minute and every 2 minutes while that lasts. That is a last resort, not what good
+software does: every run is logged with why, where and what it found (see `../hub/network_scan.hh` and the top-level
+README's "Finding phones"). `--no-scan` turns it off; Microphones > Scan network now runs one at once, either way.
+
+Without mDNS or the scan: `testhub --no-mdns --no-scan --peer 192.168.1.20:47300`.
 `testhub --code <code>` reuses a code across runs.
 
 ==== How a connection works ====
@@ -79,6 +85,7 @@ Without mDNS: `testhub --no-mdns --peer 192.168.1.20:47300`.
 
   - One pairing code for the hub, new each run unless `--code` is given, so each run needs a new scan. Better: a
     separate key for each phone once paired.
-  - mDNS only through Avahi (Linux). Windows (`DnsServiceBrowse`) and macOS (`dns_sd`) are still to do.
+  - mDNS through Avahi (Linux) and DNS-SD (Windows 10 1809+, NOT tested, browsing only). macOS (`dns_sd`) is still
+    to do; there, and wherever mDNS is blocked, only the fallback network scan finds phones.
   - The UI uses POSIX `nl_langinfo`; on Windows it would need PDCurses and a small change.
   - IPv4 only from mDNS. IPv6 link-local addresses would need a zone index in the URL.

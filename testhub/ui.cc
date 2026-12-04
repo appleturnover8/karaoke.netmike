@@ -37,12 +37,12 @@ namespace {
 		int x = 0;  // Column of the title, filled in when drawn
 	};
 
-	enum class Action { None, Exit, AddRemove, PairingQr, AllPitch, AllAudio, Speakers, Piano };
+	enum class Action { None, Exit, AddRemove, PairingQr, ScanNow, AllPitch, AllAudio, Speakers, Piano };
 	constexpr std::int64_t kNoticeUs = 8'000'000;  // How long a notice replaces the status bar
 
 	struct State {
 		bool utf8 = false;
-		std::vector<Menu> menus{{"File", {"Exit"}}, {"Microphones", {"Add/Remove", "Pairing QR code"}},
+		std::vector<Menu> menus{{"File", {"Exit"}}, {"Microphones", {"Add/Remove", "Pairing QR code", "Scan network now"}},
 		  {"Audio", {"Everyone: Pitch Data", "Everyone: Voice", "Speakers on/off", "Piano on/off"}}};
 		int openMenu = -1;
 		int item = 0;
@@ -430,6 +430,7 @@ namespace {
 		if (item == "Exit") return Action::Exit;
 		if (item == "Add/Remove") return Action::AddRemove;
 		if (item == "Pairing QR code") return Action::PairingQr;
+		if (item == "Scan network now") return Action::ScanNow;
 		if (item == "Everyone: Pitch Data") return Action::AllPitch;
 		if (item == "Everyone: Voice") return Action::AllAudio;
 		if (item == "Speakers on/off") return Action::Speakers;
@@ -567,6 +568,11 @@ int runUi(Hub& hub, std::string const& logPath, std::function<std::string()> con
 		}
 		if (a == Action::PairingQr) {
 			st.notice = showPairingQr();
+			st.noticeUntilUs = nowUs() + kNoticeUs;
+		}
+		if (a == Action::ScanNow) {
+			hub.scanNow();
+			st.notice = "Scanning the network for Net Mikes (fallback for when mDNS finds none); see " + logPath;
 			st.noticeUntilUs = nowUs() + kNoticeUs;
 		}
 		if (a == Action::AllPitch || a == Action::AllAudio) {

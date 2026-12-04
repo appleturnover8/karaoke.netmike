@@ -41,9 +41,13 @@ kotlin {
             implementation(libs.androidx.camera.view)
             implementation(libs.zxing.core)
         }
-        getByName("desktopMain").dependencies {
-            implementation(compose.desktop.currentOs)
-            implementation(libs.kotlinx.coroutines.swing)
+        getByName("desktopMain") {
+            dependencies {
+                implementation(compose.desktop.currentOs)
+                implementation(libs.kotlinx.coroutines.swing)
+            }
+            // The window's icon, art/netmike-icon.svg, straight from the one copy of it
+            resources.srcDir(rootProject.layout.projectDirectory.dir("art"))
         }
     }
 }
