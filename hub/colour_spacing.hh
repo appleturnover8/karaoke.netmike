@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // Keeping the players' colours apart: how different two colours look, and the colour nearest to the one a player

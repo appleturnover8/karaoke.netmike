@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # Third-party dependencies for Net Mike (a game's hub, the test hub and the phone app's native library).
 #
 # A library installed on this machine is always preferred. A missing one is downloaded only if it is safe to:

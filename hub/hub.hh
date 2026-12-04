@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // The Performous side of Net Mike: owns the slots, finds phones, connects out to them, authenticates them and

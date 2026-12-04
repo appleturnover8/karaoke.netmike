@@ -153,4 +153,21 @@ protocol has its own version number (1), which changes only when the protocol do
 
 ## Licence
 
-[`analyzer/`](analyzer) is copied from Performous, which is licensed under the GNU GPL, version 2 or later.
+Copyright (C) 2026 appleturnover8
+
+Net Mike is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [`LICENSE`](LICENSE) for the full text.
+
+Each source file says so in its first two lines: `SPDX-License-Identifier: GPL-3.0-or-later` and
+`SPDX-FileCopyrightText: 2026 appleturnover8`.
+
+Parts that come from elsewhere keep their own licences, all of which can be combined with the GPL version 3:
+
+| Part | Licence |
+|---|---|
+| [`analyzer/`](analyzer): Performous' pitch analysis, copied from Performous | GNU GPL, version 2 or later |
+| The symbols in the phone app (`AppIcons.kt`), from Material Design | Apache License 2.0 |
+| The Gradle wrapper (`phoneapp/gradlew`, `phoneapp/gradle/wrapper/`) | Apache License 2.0 |
+| Libraries the build finds or downloads: libdatachannel, nlohmann/json, Opus, qrcodegen, OpenSSL or Mbed TLS | MPL 2.0, MIT, BSD, MIT, Apache 2.0 |

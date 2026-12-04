@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # Net Mike libraries, shared by the test hub, the phone app's native library and a karaoke game that links the hub.
 # Include after NetMikeDeps.cmake.
 #

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // Net Mike in Performous (prototype): runs the hub and gives each of its slots a microphone, as the

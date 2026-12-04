@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // Plays what the hub mixes from phones in audio mode, through PortAudio (as Performous does), on the default output.

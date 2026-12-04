@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #include "protocol.hh"
 
 #ifdef NETMIKE_USE_MBEDTLS  // Android and other platforms without a system OpenSSL

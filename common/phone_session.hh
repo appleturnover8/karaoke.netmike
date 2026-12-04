@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // The phone side of Net Mike: listens for one hub at a time, authenticates it, answers its WebRTC offer, and streams

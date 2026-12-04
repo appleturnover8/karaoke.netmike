@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // JNI bindings for org.performous.netmike.NetMikeNative (the same class on Android and the desktop JVM).
 // A session handle is a PhoneSession*; Kotlin must stop feeding audio before calling destroy().
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // The colours the Net Mike app offers in its picker: X11's colour names, one per colour (cyan, magenta, lime and
 // navy blue are aqua, fuchsia, green and navy again), with four greys besides black and white. The app saves the
 // name; on the wire a colour is its RGB value ("#rrggbb"), and Performous takes any.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # Net Mike: phones as karaoke microphones over the local network.
 #
 #   cmake -S . -B build && cmake --build build -j

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // Net Mike test hub: the Performous side of network microphones, as a console monitor.
 
 #include "audio_out.hh"
@@ -22,7 +24,9 @@
 
 namespace {
 	void usage(char const* argv0) {
-		std::cout << "Usage: " << argv0 << " [options]\n"
+		std::cout << "Net Mike test hub " << netmike::version() << ". Copyright (C) 2026 appleturnover8.\n"
+		  "Free software under the GNU GPL, version 3 or later; it comes with NO WARRANTY. See LICENSE.\n\n"
+		  "Usage: " << argv0 << " [options]\n"
 		  "  --slots N           Net Mike connections to accept at start (default 4; 0: not accepting)\n"
 		  "  --code CODE         Pairing code to use (default: a new random one each run)\n"
 		  "  --name NAME         Name the phone shows for this hub (default: the host name)\n"

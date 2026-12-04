@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # testhub: the console test hub, a game's side of Net Mike with an ncurses monitor. Built from the top-level
 # CMakeLists.txt (NETMIKE_BUILD_TESTHUB), which sets up the dependencies and the netmike_hub library.
 

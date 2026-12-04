@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // The smallest useful Net Mike hub: what a karaoke game does, without the game.
 //
 //   minimal_hub [--slots N] [--code CODE] [--peer HOST[:PORT]]...

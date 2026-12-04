@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // Plays the pitch phones send as piano-like notes: each slot's latest pitch, rounded to the nearest semitone, strikes

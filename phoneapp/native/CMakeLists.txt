@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # libnetmike: the Net Mike phone app's native code, loaded through JNI on Android and on the desktop JVM.
 # Contains Performous' pitch analysis (performous_analyzer), the Net Mike protocol and PhoneSession, and
 # libdatachannel. Built by Gradle: androidApp's externalNativeBuild, and :composeApp:buildDesktopNative.

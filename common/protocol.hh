@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 #pragma once
 
 // Net Mike wire protocol, version 1. Shared by the hub (Performous side) and the phone side.

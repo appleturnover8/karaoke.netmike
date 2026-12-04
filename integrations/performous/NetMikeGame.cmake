@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 appleturnover8
 # Adds Net Mike (network microphones) to the performous target, as ENABLE_NETMIKE says. Included from Performous'
 # game/CMakeLists.txt, after the performous target is defined, from wherever this repository is checked out
 # (for example a submodule).

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 package org.performous.netmike
 
 import androidx.compose.foundation.Canvas
@@ -132,7 +134,18 @@ fun AboutScreen(onBack: () -> Unit) {
                     "Version ${NetMikeNative.version()}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                )
+                // The GPL's "appropriate legal notices" for a program with a user interface
+                Text(
+                    "Copyright (C) 2026 appleturnover8. " +
+                        "Net Mike is free software: you can share and change it under the GNU General Public License, " +
+                        "version 3 or later. It comes with NO WARRANTY. Its pitch analysis comes from Performous " +
+                        "(GPL version 2 or later), and its symbols from Material Design (Apache License 2.0).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 )
             }
         }

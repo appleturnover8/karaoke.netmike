@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // The Android application is a thin shell: the Kotlin code, including MainActivity, lives in the multiplatform
 // :composeApp module (AGP 9 no longer applies the application plugin to a Kotlin Multiplatform module). The native
 // library is built here because only application and library modules support externalNativeBuild.

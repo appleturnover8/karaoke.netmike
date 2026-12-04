@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 appleturnover8
 // FALLBACK ONLY: see network_scan.hh for why this exists and what it does and does not do.
 
 #include "network_scan.hh"
