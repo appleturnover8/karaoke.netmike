@@ -1,0 +1,9 @@
+# CMake build directories
+/build/
+/build-*/
+/BUILD/
+# testhub's log, when run from the repository
+testhub.log
+# The phone app has its own .gitignore (phoneapp/.gitignore)
+# Editor backup files
+*~

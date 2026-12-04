@@ -1,0 +1,89 @@
+# Net Mike libraries, shared by the test hub, the phone app's native library and a karaoke game that links the hub.
+# Include after NetMikeDeps.cmake.
+#
+#   performous_analyzer  Performous' own pitch analysis (analyzer/, copied from Performous' game/analyzer.cc and
+#                        game/tone.cc), the same code the game uses for microphones. Header: analyzer.hh.
+#   netmike_common       Wire protocol and mDNS discovery.
+#   netmike_phone        The phone side of a connection (PhoneSession): analysis, Opus encoding and networking.
+#   netmike_hub          The game's side (Hub): slots, discovery, connecting out, receiving pitch. Header: hub.hh.
+# Each is also available as netmike::common, netmike::phone and netmike::hub.
+# NETMIKE_BUILD_PHONE=OFF leaves out performous_analyzer and netmike_phone (a game, which is only a hub);
+# NETMIKE_BUILD_HUB=OFF leaves out netmike_hub (the phone app).
+include_guard(GLOBAL)
+if(NOT DEFINED NETMIKE_BUILD_PHONE)
+	set(NETMIKE_BUILD_PHONE ON)
+endif()
+if(NOT DEFINED NETMIKE_BUILD_HUB)
+	if(ANDROID)
+		set(NETMIKE_BUILD_HUB OFF)
+	else()
+		set(NETMIKE_BUILD_HUB ON)
+	endif()
+endif()
+
+get_filename_component(NETMIKE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+# Net Mike's version, x.y.z: the one place it is kept (the Android app's build reads it too)
+file(STRINGS "${NETMIKE_DIR}/VERSION" NETMIKE_VERSION LIMIT_COUNT 1)
+if(NOT NETMIKE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+	message(FATAL_ERROR "${NETMIKE_DIR}/VERSION must hold a version x.y.z, not \"${NETMIKE_VERSION}\"")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NETMIKE_DIR}/VERSION")
+
+if(NETMIKE_BUILD_PHONE)
+add_library(performous_analyzer STATIC "${NETMIKE_DIR}/analyzer/analyzer.cc" "${NETMIKE_DIR}/analyzer/tone.cc")
+# Consumers only use analyzer.hh (and tone.hh, ringbuffer.hh through it).
+# SYSTEM: Performous' code is not built with Net Mike's warning flags.
+target_include_directories(performous_analyzer SYSTEM PUBLIC "${NETMIKE_DIR}/analyzer")
+target_compile_features(performous_analyzer PUBLIC cxx_std_17)
+set_target_properties(performous_analyzer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(performous::analyzer ALIAS performous_analyzer)
+endif()
+
+# mDNS goes through the OS's own service, which already has a firewall allowance. Only Avahi (Linux desktop) is
+# implemented natively; Android advertises through NsdManager in Kotlin.
+if(NOT ANDROID)
+	find_package(PkgConfig QUIET)
+	if(PkgConfig_FOUND)
+		pkg_check_modules(AVAHI IMPORTED_TARGET avahi-client)
+	endif()
+endif()
+
+add_library(netmike_common STATIC "${NETMIKE_DIR}/common/protocol.cc" "${NETMIKE_DIR}/common/discovery.cc")
+target_include_directories(netmike_common PUBLIC "${NETMIKE_DIR}/common")
+target_compile_features(netmike_common PUBLIC cxx_std_17)
+target_link_libraries(netmike_common PUBLIC ${NETMIKE_RTC_TARGET} ${NETMIKE_CRYPTO_TARGET} nlohmann_json::nlohmann_json Threads::Threads)
+target_compile_definitions(netmike_common PRIVATE ${NETMIKE_CRYPTO_DEFINITIONS} NETMIKE_VERSION="${NETMIKE_VERSION}")
+set_target_properties(netmike_common PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(netmike::common ALIAS netmike_common)
+if(AVAHI_FOUND)
+	target_link_libraries(netmike_common PUBLIC PkgConfig::AVAHI)
+	target_compile_definitions(netmike_common PUBLIC NETMIKE_HAVE_AVAHI)
+	message(STATUS "Net Mike mDNS discovery: Avahi")
+else()
+	message(STATUS "Net Mike mDNS discovery: none in native code")
+endif()
+
+set(_netmike_own_targets netmike_common)
+if(NETMIKE_BUILD_PHONE)
+	add_library(netmike_phone STATIC "${NETMIKE_DIR}/common/phone_session.cc")
+	target_link_libraries(netmike_phone PUBLIC netmike_common performous_analyzer PRIVATE netmike::opus)
+	set_target_properties(netmike_phone PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	add_library(netmike::phone ALIAS netmike_phone)
+	list(APPEND _netmike_own_targets netmike_phone)
+endif()
+if(NETMIKE_BUILD_HUB)
+	add_library(netmike_hub STATIC "${NETMIKE_DIR}/hub/hub.cc" "${NETMIKE_DIR}/hub/colour_spacing.cc")
+	target_include_directories(netmike_hub PUBLIC "${NETMIKE_DIR}/hub")
+	target_link_libraries(netmike_hub PUBLIC netmike_common PRIVATE netmike::opus)
+	set_target_properties(netmike_hub PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	add_library(netmike::hub ALIAS netmike_hub)
+	list(APPEND _netmike_own_targets netmike_hub)
+endif()
+
+# Warnings for Net Mike's own code
+if(NOT MSVC)
+	foreach(target ${_netmike_own_targets})
+		target_compile_options(${target} PRIVATE -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion)
+	endforeach()
+endif()

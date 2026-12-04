@@ -1,0 +1,51 @@
+package org.performous.netmike
+
+import kotlin.math.log2
+import kotlin.math.roundToInt
+
+/** A colour the app offers: [id] saved as the player's choice, [label] for people, [argb] to draw it, [hex] to send it. */
+class MicColour(val id: String, val label: String, val argb: Long) {
+    val hex: String get() = colourHex(argb)
+}
+
+/** Every X11 colour name, one per colour and four greys, in hue order: from the native library (native/colours.hh). */
+val MIC_COLOURS: List<MicColour> by lazy {
+    NetMikeNative.colours().toList().chunked(3).map { (id, label, rgb) -> MicColour(id, label, 0xFF000000 or rgb.toLong(16)) }
+}
+
+/** The colour a new install asks for */
+const val DEFAULT_COLOUR = "blue"
+
+/** The offered colour with this id ("darkslategray"), if there is one. */
+fun micColour(id: String): MicColour? = MIC_COLOURS.firstOrNull { it.id == id }
+
+/** What to send Performous for the colour with this id: its "#rrggbb" (the default's for an unknown id). */
+fun colourToSend(id: String): String = (micColour(id) ?: micColour(DEFAULT_COLOUR))?.hex ?: "#0000ff"
+
+/** "#rrggbb" (either case) as an opaque ARGB value, or null if [hex] is not that. */
+fun colourArgb(hex: String): Long? {
+    if (hex.length != 7 || hex[0] != '#') return null
+    return hex.substring(1).toLongOrNull(16)?.let { 0xFF000000 or it }
+}
+
+/** "#rrggbb" for an ARGB (or RGB) value: how colours are sent to Performous. */
+fun colourHex(argb: Long): String = "#" + (argb and 0xFFFFFF).toString(16).padStart(6, '0')
+
+/** The offered colour that is exactly [hex] ("#rrggbb"), if there is one: for the colour Performous assigned. */
+fun micColourOfHex(hex: String): MicColour? = colourArgb(hex)?.let { argb -> MIC_COLOURS.firstOrNull { it.argb == argb } }
+
+fun midiOf(freq: Float): Double = 69.0 + 12.0 * log2(freq / 440.0)
+
+private val NOTE_NAMES = listOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+
+/** "A3 +12¢" */
+fun noteName(freq: Float): String {
+    val midi = midiOf(freq)
+    val n = midi.roundToInt()
+    val cents = ((midi - n) * 100).roundToInt()
+    val sign = if (cents >= 0) "+" else "−"
+    return "${NOTE_NAMES[((n % 12) + 12) % 12]}${n / 12 - 1} $sign${kotlin.math.abs(cents)}¢"
+}
+
+/** Groups a pairing code for reading: XXXX-XXXX-... */
+fun formatCode(code: String): String = code.chunked(4).joinToString("-")

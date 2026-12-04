@@ -1,0 +1,32 @@
+# Net Mike: phones as karaoke microphones over the local network.
+#
+#   cmake -S . -B build && cmake --build build -j
+#
+# On its own this builds the libraries, the console test hub (testhub) and the minimal example hub. Added to a game
+# with add_subdirectory() or FetchContent, it builds only the libraries the game links: netmike::hub (see
+# docs/API.md). The phone app (phoneapp/) is built with Gradle, which builds phoneapp/native with CMake itself.
+cmake_minimum_required(VERSION 3.28)  # FetchContent_Declare(EXCLUDE_FROM_ALL)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _netmike_version LIMIT_COUNT 1)
+project(netmike VERSION ${_netmike_version} LANGUAGES C CXX)
+
+if(PROJECT_IS_TOP_LEVEL)
+	set(CMAKE_CXX_STANDARD 17)
+	set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+
+option(NETMIKE_BUILD_TESTHUB "Build testhub, the console test hub (needs ncursesw and PortAudio)" ${PROJECT_IS_TOP_LEVEL})
+option(NETMIKE_BUILD_EXAMPLES "Build the example hub (examples/)" ${PROJECT_IS_TOP_LEVEL})
+# The phone side's libraries are only linked by the phone app, which builds them itself; building them here too
+# checks that they compile.
+option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone, performous_analyzer)" ${PROJECT_IS_TOP_LEVEL})
+set(NETMIKE_BUILD_HUB ON)
+
+include(cmake/NetMikeDeps.cmake)
+include(cmake/NetMikeTargets.cmake)
+
+if(NETMIKE_BUILD_TESTHUB)
+	add_subdirectory(testhub)
+endif()
+if(NETMIKE_BUILD_EXAMPLES)
+	add_subdirectory(examples)
+endif()

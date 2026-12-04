@@ -1,0 +1,15 @@
+package org.performous.netmike
+
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+/** Non-loopback IPv4 addresses of interfaces that are up. */
+internal fun jvmLocalAddresses(): List<String> = try {
+    NetworkInterface.getNetworkInterfaces().toList()
+        .filter { it.isUp && !it.isLoopback }
+        .flatMap { it.inetAddresses.toList() }
+        .filterIsInstance<Inet4Address>()
+        .mapNotNull { it.hostAddress }
+} catch (_: Exception) {
+    emptyList()
+}

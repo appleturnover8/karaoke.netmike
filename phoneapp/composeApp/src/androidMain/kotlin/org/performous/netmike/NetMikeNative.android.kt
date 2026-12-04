@@ -1,0 +1,18 @@
+package org.performous.netmike
+
+actual object NetMikeNative {
+    init {
+        System.loadLibrary("netmike")
+    }
+
+    actual external fun parsePairing(text: String): Array<String>
+    actual external fun version(): String
+    actual external fun colours(): Array<String>
+    actual external fun create(code: String, name: String, colour: String, port: Int, sampleRate: Double, advertise: Boolean, muted: Boolean): Long
+    actual external fun setMuted(handle: Long, muted: Boolean)
+    actual external fun destroy(handle: Long)
+    actual external fun feed(handle: Long, samples: FloatArray, count: Int, lastSampleNanos: Long)
+    actual external fun statusText(handle: Long): Array<String>
+    actual external fun statusNumbers(handle: Long): DoubleArray
+    actual external fun drainLog(handle: Long): Array<String>
+}

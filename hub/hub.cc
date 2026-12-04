@@ -1,0 +1,833 @@
+#include "hub.hh"
+
+#include "discovery.hh"
+
+#include <nlohmann/json.hpp>
+#include <opus.h>
+#include <rtc/rtc.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <thread>
+
+namespace netmike {
+
+using json = nlohmann::json;
+using namespace std::chrono_literals;
+
+char const* toString(SlotState state) {
+	switch (state) {
+	  case SlotState::Waiting: return "Waiting";
+	  case SlotState::Connecting: return "Connecting";
+	  case SlotState::Authenticating: return "Authenticating";
+	  case SlotState::Negotiating: return "Negotiating";
+	  case SlotState::Connected: return "Connected";
+	}
+	return "?";
+}
+
+namespace {
+	constexpr std::int64_t kHandshakeTimeoutUs = 15'000'000;
+	constexpr std::int64_t kRetryUs = 3'000'000;          // After a dropped or failed connection
+	constexpr std::int64_t kAuthRetryUs = 30'000'000;     // After the phone failed authentication
+	constexpr std::int64_t kRefusedRetryUs = 60'000'000;  // After a non-local address
+	constexpr std::int64_t kPingIntervalUs = 500'000;
+	constexpr std::int64_t kHistoryUs = 12'000'000;
+	constexpr std::int64_t kSnapshotIntervalUs = 50'000;
+	constexpr std::int64_t kStatsLogIntervalUs = 5'000'000;
+	constexpr std::size_t kClockSamples = 20;
+	constexpr std::size_t kMaxBadPackets = 50;
+	// Audio jitter buffer: play once 60 ms are queued; beyond 200 ms, drop back to 60 ms so delay cannot build up
+	constexpr std::size_t kAudioTargetSamples = kAudioRate * 60 / 1000;
+	constexpr std::size_t kAudioMaxSamples = kAudioRate * 200 / 1000;
+	constexpr std::uint32_t kMaxConcealFrames = 3;  // Longer gaps are skipped rather than filled with made-up sound
+	constexpr std::int64_t kAudioLevelHoldUs = 500'000;
+
+	struct OpusDecoderDeleter { void operator()(OpusDecoder* d) const { opus_decoder_destroy(d); } };
+
+	/// Work for the worker thread. Callbacks hold it weakly, so they can outlive the hub safely.
+	struct Queue {
+		std::mutex mutex;
+		std::condition_variable cv;
+		std::deque<std::function<void()>> tasks;
+		bool closed = false;
+	};
+	void post(std::weak_ptr<Queue> const& weak, std::function<void()> task) {
+		auto q = weak.lock();
+		if (!q) return;
+		{
+			std::lock_guard<std::mutex> l(q->mutex);
+			if (q->closed) return;
+			q->tasks.push_back(std::move(task));
+		}
+		q->cv.notify_one();
+	}
+
+	std::optional<std::string> getString(json const& j, char const* key) {
+		auto it = j.find(key);
+		if (it == j.end() || !it->is_string()) return std::nullopt;
+		return it->get<std::string>();
+	}
+	std::optional<std::int64_t> getInt(json const& j, char const* key) {
+		auto it = j.find(key);
+		if (it == j.end() || !it->is_number_integer()) return std::nullopt;
+		return it->get<std::int64_t>();
+	}
+	bool isNonce(std::string const& s) {
+		return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+	}
+	std::string endpoint(std::string const& host, std::uint16_t port) {
+		bool v6 = host.find(':') != std::string::npos;
+		return (v6 ? "[" + host + "]" : host) + ":" + std::to_string(port);
+	}
+	template <typename T> void closeQuietly(std::shared_ptr<T>& p) {
+		if (!p) return;
+		p->resetCallbacks();
+		try { p->close(); } catch (std::exception const&) {}
+		p.reset();
+	}
+}
+
+struct Hub::Impl {
+	struct Connection {
+		std::uint64_t id = 0;
+		std::size_t slot = 0;
+		std::string peerKey, host;
+		std::uint16_t port = 0;
+		SlotState state = SlotState::Connecting;
+		std::int64_t startedUs = 0;
+		std::shared_ptr<rtc::WebSocket> ws;
+		std::shared_ptr<rtc::PeerConnection> pc;
+		std::shared_ptr<rtc::DataChannel> control, pitch, audio;
+		std::string phoneNonce, hubNonce;
+		enum class Expect { Challenge, AuthOk, Answer, Nothing } expect = Expect::Challenge;
+		bool pcConnected = false, controlOpen = false, pitchOpen = false, audioOpen = false;
+		std::string playerName, colour;
+		bool joined = false;  ///< Said hello: HubOptions::onPlayer was told it joined, so must be told it left
+		// Clock: pending pings and (rtt, offset = phone clock - hub clock) samples
+		std::map<std::int64_t, std::int64_t> pings;
+		std::int64_t nextPingId = 1, lastPingUs = 0;
+		std::deque<std::pair<std::int64_t, std::int64_t>> clockSamples;
+		std::optional<std::int64_t> offsetUs, rttUs;
+		// Pitch
+		bool haveSeq = false;
+		std::uint32_t lastSeq = 0;
+		std::uint64_t frames = 0, lost = 0, badPackets = 0;
+		std::optional<double> ageMs;
+		std::deque<PitchPoint> history;
+		std::int64_t lastStatsUs = 0;
+		// What the phone says it sends
+		std::optional<SendMode> phoneMode;
+		bool muted = false;
+		// Audio
+		std::unique_ptr<OpusDecoder, OpusDecoderDeleter> decoder;
+		bool haveAudioSeq = false;
+		std::uint32_t lastAudioSeq = 0;
+		std::uint64_t audioPackets = 0, audioLost = 0;
+		std::optional<double> audioDb;
+		std::int64_t lastAudioUs = 0;
+		bool sendingAudio() const { return phoneMode == SendMode::Audio && !muted; }
+		bool sendingPitch() const { return phoneMode == SendMode::Pitch && !muted; }
+	};
+	struct Peer {
+		std::string label, host;
+		std::uint16_t port = 0;
+		bool manual = false, present = true;
+		std::int64_t nextAttemptUs = 0;
+		std::optional<std::uint64_t> connection;
+	};
+	struct Slot {
+		std::shared_ptr<Connection> conn;
+		std::string lastError;
+		SendMode mode = SendMode::Pitch;  // What this slot asks its phone for
+	};
+	/// Decoded audio of one connection, waiting to be played. Guarded by audioMutex.
+	struct AudioStream {
+		std::deque<float> pcm;
+		bool primed = false;  // Playing; false: waiting for kAudioTargetSamples first
+	};
+
+	HubOptions opt;
+	std::shared_ptr<Queue> queue = std::make_shared<Queue>();
+	std::thread worker;
+	std::atomic<bool> quit{false};
+	// Worker-owned state: only the worker thread touches these
+	std::size_t slotCount = 0;
+	std::vector<Slot> slots = std::vector<Slot>(kMaxSlots);
+	std::map<std::string, Peer> peers;
+	std::map<std::uint64_t, std::shared_ptr<Connection>> connections;
+	std::uint64_t nextConnId = 1;
+	std::int64_t lastSnapshotUs = 0;
+	std::unique_ptr<Browser> browser;
+	// Shared with the audio output thread
+	std::mutex audioMutex;
+	std::map<std::uint64_t, AudioStream> audioStreams;  // By connection id
+	// Published for the UI
+	mutable std::mutex viewMutex;
+	HubView published;
+	// Newest pitch frame and colour by slot, for latestPitch() and slotColour()
+	mutable std::mutex latestMutex;
+	std::vector<std::optional<PitchPoint>> latest = std::vector<std::optional<PitchPoint>>(kMaxSlots);
+	std::vector<std::string> latestColour = std::vector<std::string>(kMaxSlots);
+
+	void setLatestColour(std::size_t slot, std::string const& colour) {
+		std::lock_guard<std::mutex> l(latestMutex);
+		if (slot < latestColour.size()) latestColour[slot] = colour;
+	}
+
+	void setLatest(std::size_t slot, std::optional<PitchPoint> point) {
+		std::lock_guard<std::mutex> l(latestMutex);
+		if (slot < latest.size()) latest[slot] = point;
+	}
+
+	void log(std::string const& msg) { if (opt.log) opt.log(msg); }
+
+	/// Tells HubOptions::onPlayer that the player of c has left, if it was told that one joined
+	void left(Connection& c) {
+		if (!c.joined) return;
+		c.joined = false;
+		if (opt.onPlayer) opt.onPlayer(c.slot, c.playerName, false);
+	}
+	void post(std::function<void()> task) { netmike::post(queue, std::move(task)); }
+
+	Connection* find(std::uint64_t id) {
+		auto it = connections.find(id);
+		return it == connections.end() ? nullptr : it->second.get();
+	}
+
+	void run() {
+		while (!quit) {
+			std::deque<std::function<void()>> tasks;
+			{
+				std::unique_lock<std::mutex> l(queue->mutex);
+				queue->cv.wait_for(l, 20ms, [&] { return !queue->tasks.empty() || quit; });
+				tasks.swap(queue->tasks);
+			}
+			for (auto& task: tasks) {
+				try { task(); } catch (std::exception const& e) { log(std::string("Worker task failed: ") + e.what()); }
+			}
+			try { tick(); } catch (std::exception const& e) { log(std::string("Worker tick failed: ") + e.what()); }
+		}
+		for (auto& [id, conn]: connections) {
+			teardown(*conn);
+			left(*conn);
+		}
+		connections.clear();
+	}
+
+	// ---- Scheduling ----
+
+	void tick() {
+		std::int64_t now = nowUs();
+		for (auto& [id, conn]: std::map(connections)) {  // Copy: failing erases from the map
+			Connection& c = *conn;
+			if (c.state != SlotState::Connected) {
+				if (now - c.startedUs > kHandshakeTimeoutUs) fail(c, "handshake timed out", kRetryUs);
+				continue;
+			}
+			if (now - c.lastPingUs >= kPingIntervalUs) sendPing(c, now);
+			if (now - c.lastStatsUs >= kStatsLogIntervalUs) logStats(c, now);
+		}
+		if (slotCount > 0) {
+			for (auto& [key, peer]: peers) {
+				if (!peer.present || peer.connection || now < peer.nextAttemptUs) continue;
+				auto free = std::find_if(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(slotCount), [](Slot const& s) { return !s.conn; });
+				if (free == slots.begin() + static_cast<std::ptrdiff_t>(slotCount)) break;
+				connect(key, peer, static_cast<std::size_t>(free - slots.begin()), now);
+			}
+		}
+		if (now - lastSnapshotUs >= kSnapshotIntervalUs) publish(now);
+	}
+
+	void setSlotCount(std::size_t count) {
+		count = std::min(count, kMaxSlots);
+		if (count == slotCount) return;
+		log("Accepting " + std::to_string(count) + " Net Mike connection(s)" + (count == 0 ? " (not accepting)" : ""));
+		for (std::size_t i = count; i < slotCount; ++i) {
+			if (slots[i].conn) fail(*slots[i].conn, "slot removed", 0);
+			slots[i].lastError.clear();
+		}
+		slotCount = count;
+	}
+
+	void peerFound(ServiceInfo const& info, bool manual) {
+		std::string key = (manual ? "peer:" : "mdns:") + (manual ? endpoint(info.host, info.port) : info.name);
+		auto [it, inserted] = peers.try_emplace(key);
+		Peer& p = it->second;
+		if (inserted || p.host != info.host || p.port != info.port)
+			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + info.name + "\" ") + "at " + endpoint(info.host, info.port));
+		p.label = manual ? endpoint(info.host, info.port) : info.name;
+		p.host = info.host;
+		p.port = info.port;
+		p.manual = manual;
+		p.present = true;
+	}
+
+	void peerLost(std::string const& name) {
+		auto it = peers.find("mdns:" + name);
+		if (it == peers.end()) return;
+		log("Net Mike \"" + name + "\" is no longer advertised");
+		it->second.present = false;
+		if (!it->second.connection) peers.erase(it);  // A live connection keeps going until it drops
+	}
+
+	// ---- Connection lifecycle ----
+
+	void connect(std::string const& key, Peer& peer, std::size_t slot, std::int64_t now) {
+		std::string where = endpoint(peer.host, peer.port);
+		if (!isLocalAddress(peer.host)) {
+			log("Refusing " + where + ": not a local network address");
+			slots[slot].lastError = "refused " + where + " (not local)";
+			peer.nextAttemptUs = now + kRefusedRetryUs;
+			return;
+		}
+		auto conn = std::make_shared<Connection>();
+		Connection& c = *conn;
+		c.id = nextConnId++;
+		c.slot = slot;
+		c.peerKey = key;
+		c.host = peer.host;
+		c.port = peer.port;
+		c.startedUs = now;
+		connections[c.id] = conn;
+		slots[slot].conn = conn;
+		peer.connection = c.id;
+		log("Slot " + std::to_string(slot + 1) + ": connecting to " + where);
+
+		rtc::WebSocket::Configuration cfg;
+		// The phone's certificate is self-signed and cannot be verified. TLS still hides the signalling from passive
+		// listeners; authenticity comes from the HMAC handshake, which binds the DTLS fingerprints in the SDP.
+		cfg.disableTlsVerification = true;
+		cfg.connectionTimeout = 5000ms;
+		cfg.maxMessageSize = kMaxSignallingMessage;
+		c.ws = std::make_shared<rtc::WebSocket>(cfg);
+		std::weak_ptr<Queue> q = queue;
+		auto id = c.id;
+		c.ws->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) wsOpen(*cur); }); });
+		c.ws->onMessage([this, q, id](rtc::message_variant m) {
+			if (auto* text = std::get_if<std::string>(&m)) {
+				netmike::post(q, [this, id, s = std::move(*text)] { if (auto* cur = find(id)) signal(*cur, s); });
+			}
+		});
+		c.ws->onError([this, q, id](std::string e) { netmike::post(q, [this, id, e] { if (auto* cur = find(id)) fail(*cur, "signalling error: " + e, kRetryUs); }); });
+		// The phone closes signalling as soon as it has all the data channels, which can be before they have opened
+		// here: once the authenticated answer is in, signalling is done with, and kHandshakeTimeoutUs covers the rest
+		c.ws->onClosed([this, q, id] {
+			netmike::post(q, [this, id] {
+				if (auto* cur = find(id); cur && cur->state != SlotState::Connected && cur->expect != Connection::Expect::Nothing)
+					fail(*cur, "signalling connection closed", kRetryUs);
+			});
+		});
+		c.ws->open("wss://" + where + kWebSocketPath);
+	}
+
+	void wsOpen(Connection& c) {
+		log("Slot " + std::to_string(c.slot + 1) + ": signalling open, waiting for challenge");
+		c.state = SlotState::Authenticating;
+	}
+
+	/// Exceptions (a closing socket) propagate to the task runner; the close callback then fails the connection.
+	void sendSignal(Connection& c, json const& j) {
+		if (c.ws) c.ws->send(j.dump());
+	}
+
+	void signal(Connection& c, std::string const& text) {
+		json j = json::parse(text, nullptr, false);
+		if (j.is_discarded() || !j.is_object()) return fail(c, "malformed signalling message", kRetryUs);
+		std::string type = getString(j, "t").value_or("");
+		std::string slotName = "Slot " + std::to_string(c.slot + 1);
+		if (type == "error") {
+			std::string msg = getString(j, "message").value_or("unspecified");
+			return fail(c, "phone refused: " + msg, msg == "authentication failed" ? kAuthRetryUs : kRetryUs);
+		}
+		using Expect = Connection::Expect;
+		if (type == "challenge" && c.expect == Expect::Challenge) {
+			auto nonce = getString(j, "nonce");
+			if (getInt(j, "v").value_or(0) != kProtocolVersion) return fail(c, "unsupported protocol version", kAuthRetryUs);
+			if (!nonce || !isNonce(*nonce)) return fail(c, "bad challenge", kRetryUs);
+			c.phoneNonce = *nonce;
+			c.hubNonce = randomNonce();
+			sendSignal(c, {{"t", "auth"}, {"nonce", c.hubNonce}, {"mac", mac(opt.pairingCode, "hub-auth", {c.phoneNonce, c.hubNonce})}});
+			c.expect = Expect::AuthOk;
+			log(slotName + ": challenge received, proof sent");
+		} else if (type == "auth-ok" && c.expect == Expect::AuthOk) {
+			auto m = getString(j, "mac");
+			if (!m || !macEqual(*m, mac(opt.pairingCode, "phone-auth", {c.phoneNonce, c.hubNonce})))
+				return fail(c, "phone failed authentication (different pairing code?)", kAuthRetryUs);
+			log(slotName + ": phone authenticated, creating peer connection");
+			c.state = SlotState::Negotiating;
+			c.expect = Expect::Answer;
+			startPeerConnection(c);
+		} else if (type == "answer" && c.expect == Expect::Answer) {
+			auto sdp = getString(j, "sdp");
+			auto m = getString(j, "mac");
+			if (!sdp || !m || !macEqual(*m, mac(opt.pairingCode, "answer", {c.phoneNonce, c.hubNonce, *sdp})))
+				return fail(c, "answer failed authentication", kAuthRetryUs);
+			c.expect = Expect::Nothing;
+			log(slotName + ": authenticated answer received");
+			try {
+				c.pc->setRemoteDescription(rtc::Description(*sdp, "answer"));
+			} catch (std::exception const& e) {
+				return fail(c, std::string("bad answer: ") + e.what(), kRetryUs);
+			}
+		} else {
+			fail(c, "unexpected signalling message \"" + type + "\"", kRetryUs);
+		}
+	}
+
+	void startPeerConnection(Connection& c) {
+		// No ICE servers: only host candidates, so the connection cannot leave the local network.
+		rtc::Configuration cfg;
+		cfg.maxMessageSize = 16 * 1024;
+		c.pc = std::make_shared<rtc::PeerConnection>(cfg);
+		std::weak_ptr<Queue> q = queue;
+		auto id = c.id;
+		c.pc->onStateChange([this, q, id](rtc::PeerConnection::State s) {
+			netmike::post(q, [this, id, s] { if (auto* cur = find(id)) pcState(*cur, s); });
+		});
+		c.pc->onGatheringStateChange([this, q, id](rtc::PeerConnection::GatheringState s) {
+			if (s == rtc::PeerConnection::GatheringState::Complete)
+				netmike::post(q, [this, id] { if (auto* cur = find(id)) sendOffer(*cur); });
+		});
+		c.control = c.pc->createDataChannel(kControlLabel);  // Reliable, ordered
+		rtc::DataChannelInit pitchInit;
+		pitchInit.reliability.unordered = true;
+		pitchInit.reliability.maxRetransmits = 0;  // Late pitch data is useless; the next packet repeats it anyway
+		c.pitch = c.pc->createDataChannel(kPitchLabel, pitchInit);
+
+		c.control->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->controlOpen = true; maybeConnected(*cur); } }); });
+		c.control->onMessage([this, q, id](rtc::message_variant m) {
+			if (auto* text = std::get_if<std::string>(&m))
+				netmike::post(q, [this, id, s = std::move(*text)] { if (auto* cur = find(id)) control(*cur, s); });
+		});
+		c.control->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "control channel closed", kRetryUs); }); });
+		c.pitch->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->pitchOpen = true; maybeConnected(*cur); } }); });
+		c.pitch->onMessage([this, q, id](rtc::message_variant m) {
+			if (auto* bin = std::get_if<rtc::binary>(&m))
+				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto* cur = find(id)) pitch(*cur, b, at); });
+		});
+		c.pitch->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "pitch channel closed", kRetryUs); }); });
+		c.audio = c.pc->createDataChannel(kAudioLabel, pitchInit);  // Unordered, no retransmits, like pitch
+		c.audio->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->audioOpen = true; maybeConnected(*cur); } }); });
+		c.audio->onMessage([this, q, id](rtc::message_variant m) {
+			if (auto* bin = std::get_if<rtc::binary>(&m))
+				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto* cur = find(id)) audio(*cur, b, at); });
+		});
+		c.audio->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "audio channel closed", kRetryUs); }); });
+		// Creating the channels starts negotiation; the offer is sent once candidate gathering completes.
+	}
+
+	void sendOffer(Connection& c) {
+		auto desc = c.pc->localDescription();
+		if (!desc) return fail(c, "no local description", kRetryUs);
+		std::string sdp = *desc;
+		sendSignal(c, {{"t", "offer"}, {"sdp", sdp}, {"mac", mac(opt.pairingCode, "offer", {c.phoneNonce, c.hubNonce, sdp})}});
+		log("Slot " + std::to_string(c.slot + 1) + ": authenticated offer sent");
+	}
+
+	void pcState(Connection& c, rtc::PeerConnection::State s) {
+		using S = rtc::PeerConnection::State;
+		if (s == S::Connected) {
+			std::string remote = c.pc->remoteAddress().value_or("?");
+			if (!isLocalAddress(hostOf(remote))) return fail(c, "peer connected from non-local address " + remote, kRefusedRetryUs);
+			rtc::Candidate local, rem;
+			std::string pair;
+			if (c.pc->getSelectedCandidatePair(&local, &rem)) pair = std::string(local) + "  <->  " + std::string(rem);
+			log("Slot " + std::to_string(c.slot + 1) + ": DTLS/ICE connected to " + remote + (pair.empty() ? "" : "; pair: " + pair));
+			c.pcConnected = true;
+			maybeConnected(c);
+		} else if (s == S::Disconnected || s == S::Failed || s == S::Closed) {
+			std::ostringstream oss;
+			oss << "peer connection " << s;
+			fail(c, oss.str(), kRetryUs);
+		}
+	}
+
+	void maybeConnected(Connection& c) {
+		if (c.state == SlotState::Connected || !c.pcConnected || !c.controlOpen || !c.pitchOpen || !c.audioOpen) return;
+		c.state = SlotState::Connected;
+		c.lastStatsUs = nowUs();
+		closeQuietly(c.ws);  // Signalling is done
+		log("Slot " + std::to_string(c.slot + 1) + ": connected; signalling closed");
+		sendPing(c, nowUs());
+		if (slots[c.slot].mode != SendMode::Pitch) sendMode(c);  // Phones start in pitch mode
+	}
+
+	void control(Connection& c, std::string const& text) {
+		json j = json::parse(text, nullptr, false);
+		if (j.is_discarded() || !j.is_object()) return;
+		std::string type = getString(j, "t").value_or("");
+		if (type == "hello") {
+			std::string name = sanitiseName(getString(j, "name").value_or(""));
+			if (name.empty()) name = "Player " + std::to_string(c.slot + 1);
+			std::string wanted = getString(j, "colour").value_or("");
+			c.colour = assignColour(c, wanted);
+			c.playerName = name;
+			setLatestColour(c.slot, c.colour);
+			if (!c.joined) {
+				c.joined = true;
+				if (opt.onPlayer) opt.onPlayer(c.slot, c.playerName, true);
+			}
+			log("Slot " + std::to_string(c.slot + 1) + ": hello from \"" + name + "\", colour " + c.colour
+			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for \"" + wanted + "\")" : "") + ", analyzer " + getString(j, "analyzer").value_or("?"));
+			try {
+				if (c.control) c.control->send(json{{"t", "welcome"}, {"slot", c.slot + 1}, {"colour", c.colour}}.dump());
+			} catch (std::exception const& e) {
+				return fail(c, std::string("welcome failed: ") + e.what(), kRetryUs);
+			}
+		} else if (type == "pong") {
+			auto pid = getInt(j, "id");
+			auto t2 = getInt(j, "t2");
+			if (!pid || !t2) return;
+			auto it = c.pings.find(*pid);
+			if (it == c.pings.end()) return;
+			std::int64_t t1 = it->second, t3 = nowUs();
+			c.pings.erase(c.pings.begin(), std::next(it));
+			std::int64_t rtt = t3 - t1;
+			c.clockSamples.emplace_back(rtt, *t2 - (t1 + t3) / 2);
+			if (c.clockSamples.size() > kClockSamples) c.clockSamples.pop_front();
+			// The sample with the shortest round trip has the least room for asymmetric delay
+			auto best = std::min_element(c.clockSamples.begin(), c.clockSamples.end());
+			c.rttUs = best->first;
+			c.offsetUs = best->second;
+		} else if (type == "state") {
+			auto m = parseSendMode(getString(j, "mode").value_or(""));
+			auto mu = j.find("muted");
+			if (!m || mu == j.end() || !mu->is_boolean()) return;
+			bool const wasPitch = c.sendingPitch(), wasAudio = c.sendingAudio();
+			bool const changed = c.phoneMode != m || c.muted != mu->get<bool>();
+			c.phoneMode = *m;
+			c.muted = mu->get<bool>();
+			// Frames not sent in the meantime are not lost: restart the sequence checks when sending resumes
+			if (c.sendingPitch() && !wasPitch) c.haveSeq = false;
+			if (!c.sendingPitch()) setLatest(c.slot, std::nullopt);
+			if (!c.sendingAudio()) {
+				c.haveAudioSeq = false;
+				c.audioDb.reset();
+				if (wasAudio) flushAudio(c);
+			}
+			if (changed) {
+				log("Slot " + std::to_string(c.slot + 1) + ": phone is " + (c.muted ? std::string("muted") : std::string("sending ") + toString(*m))
+				  + (!c.muted && *m != slots[c.slot].mode ? std::string(" (asked for ") + toString(slots[c.slot].mode) + ")" : ""));
+			}
+		}
+	}
+
+	void setMode(std::size_t slot, SendMode mode) {
+		if (slot >= kMaxSlots || slots[slot].mode == mode) return;
+		slots[slot].mode = mode;
+		log("Slot " + std::to_string(slot + 1) + ": asking for " + toString(mode));
+		if (slots[slot].conn && slots[slot].conn->state == SlotState::Connected) sendMode(*slots[slot].conn);
+	}
+
+	void sendMode(Connection& c) {
+		if (!c.control) return;
+		try {
+			c.control->send(json{{"t", "mode"}, {"mode", toString(slots[c.slot].mode)}}.dump());
+		} catch (std::exception const& e) {
+			fail(c, std::string("mode change failed: ") + e.what(), kRetryUs);
+		}
+	}
+
+	// ---- Audio ----
+
+	void audio(Connection& c, rtc::binary const& bin, std::int64_t arrivalUs) {
+		std::uint32_t seq = 0;
+		std::int64_t captureUs = 0;
+		std::uint8_t const* opus = nullptr;
+		std::size_t size = 0;
+		if (!decodeAudioPacket(bin.data(), bin.size(), seq, captureUs, opus, size)) {
+			if (++c.badPackets > kMaxBadPackets) fail(c, "too many malformed audio packets", kRetryUs);
+			return;
+		}
+		if (!c.sendingAudio()) return;  // Stragglers from before a switch or mute
+		if (!c.decoder) {
+			int err = OPUS_OK;
+			c.decoder.reset(opus_decoder_create(kAudioRate, 1, &err));
+			if (err != OPUS_OK || !c.decoder) return fail(c, std::string("Opus decoder: ") + opus_strerror(err), kRetryUs);
+		}
+		float pcm[kAudioFrameSamples];
+		auto play = [&](int samples) { if (samples > 0) pushAudio(c, pcm, static_cast<std::size_t>(samples)); };
+		if (c.haveAudioSeq) {
+			auto ahead = static_cast<std::int32_t>(seq - c.lastAudioSeq);
+			if (ahead <= 0) return;  // Late: its moment has passed
+			if (ahead > 1 && ahead < 1000) {
+				auto missing = static_cast<std::uint32_t>(ahead - 1);
+				c.audioLost += missing;
+				if (missing <= kMaxConcealFrames) {
+					// Made-up sound for all but the last missing frame; that one is in this packet's FEC data
+					for (std::uint32_t k = 1; k < missing; ++k)
+						play(opus_decode_float(c.decoder.get(), nullptr, 0, pcm, kAudioFrameSamples, 0));
+					play(opus_decode_float(c.decoder.get(), opus, static_cast<opus_int32>(size), pcm, kAudioFrameSamples, 1));
+				}
+			}
+		}
+		c.haveAudioSeq = true;
+		c.lastAudioSeq = seq;
+		int samples = opus_decode_float(c.decoder.get(), opus, static_cast<opus_int32>(size), pcm, kAudioFrameSamples, 0);
+		if (samples <= 0) {
+			if (++c.badPackets > kMaxBadPackets) fail(c, "too many undecodable audio packets", kRetryUs);
+			return;
+		}
+		++c.audioPackets;
+		c.lastAudioUs = arrivalUs;
+		double sum = 0.0;
+		for (int i = 0; i < samples; ++i) sum += static_cast<double>(pcm[i]) * pcm[i];
+		double db = 10.0 * std::log10(std::max(sum / samples, 1e-10));
+		c.audioDb = c.audioDb ? 0.8 * *c.audioDb + 0.2 * db : db;
+		play(samples);
+	}
+
+	void pushAudio(Connection const& c, float const* pcm, std::size_t n) {
+		std::lock_guard<std::mutex> l(audioMutex);
+		auto& stream = audioStreams[c.id];
+		stream.pcm.insert(stream.pcm.end(), pcm, pcm + n);
+		if (stream.pcm.size() > kAudioMaxSamples)
+			stream.pcm.erase(stream.pcm.begin(), stream.pcm.end() - static_cast<std::ptrdiff_t>(kAudioTargetSamples));
+	}
+
+	void flushAudio(Connection const& c) {
+		std::lock_guard<std::mutex> l(audioMutex);
+		audioStreams.erase(c.id);
+	}
+
+	void mixAudio(float* out, std::size_t frames) {
+		std::fill(out, out + frames, 0.0f);
+		std::lock_guard<std::mutex> l(audioMutex);
+		for (auto& [id, stream]: audioStreams) {
+			if (!stream.primed) {
+				if (stream.pcm.size() < kAudioTargetSamples) continue;
+				stream.primed = true;
+			}
+			std::size_t n = std::min(frames, stream.pcm.size());
+			for (std::size_t i = 0; i < n; ++i) out[i] += stream.pcm[i];
+			stream.pcm.erase(stream.pcm.begin(), stream.pcm.begin() + static_cast<std::ptrdiff_t>(n));
+			if (n < frames) stream.primed = false;  // Ran dry: build up the buffer again before playing on
+		}
+		for (std::size_t i = 0; i < frames; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
+	}
+
+	/// What the phone asked for ("#rrggbb"; kDefaultColour if it is not that), unless it looks too like another
+	/// phone's colour or one the hardware microphones show: then the nearest colour that does not (see
+	/// distinctColour). As "#rrggbb".
+	std::string assignColour(Connection const& c, std::string const& wanted) {
+		std::vector<std::uint32_t> taken = opt.reservedColours;
+		for (auto const& [id, other]: connections) {
+			if (other.get() == &c) continue;
+			if (auto rgb = parseColour(other->colour)) taken.push_back(*rgb);
+		}
+		return formatColour(distinctColour(parseColour(wanted).value_or(kDefaultColour), taken));
+	}
+
+	void sendPing(Connection& c, std::int64_t now) {
+		if (!c.control) return;
+		c.lastPingUs = now;
+		std::int64_t id = c.nextPingId++;
+		c.pings[id] = now;
+		while (c.pings.size() > 8) c.pings.erase(c.pings.begin());
+		try {
+			c.control->send(json{{"t", "ping"}, {"id", id}, {"t1", now}}.dump());
+		} catch (std::exception const& e) {
+			fail(c, std::string("ping failed: ") + e.what(), kRetryUs);
+		}
+	}
+
+	void pitch(Connection& c, rtc::binary const& bin, std::int64_t arrivalUs) {
+		std::uint32_t firstSeq = 0;
+		std::vector<PitchFrame> frames;
+		if (!decodePitchPacket(bin.data(), bin.size(), firstSeq, frames)) {
+			if (++c.badPackets > kMaxBadPackets) fail(c, "too many malformed pitch packets", kRetryUs);
+			return;
+		}
+		for (std::size_t i = 0; i < frames.size(); ++i) {
+			std::uint32_t seq = firstSeq + static_cast<std::uint32_t>(i);
+			if (c.haveSeq) {
+				auto ahead = static_cast<std::int32_t>(seq - c.lastSeq);
+				if (ahead <= 0) continue;  // Already have it (redundant copy) or too old
+				if (ahead > 1 && ahead < 1000) c.lost += static_cast<std::uint64_t>(ahead - 1);
+			}
+			c.haveSeq = true;
+			c.lastSeq = seq;
+			++c.frames;
+			PitchFrame const& f = frames[i];
+			// Until the first pong arrives there is no clock offset: place the frame at its arrival time.
+			std::int64_t hubUs = c.offsetUs ? f.captureUs - *c.offsetUs : arrivalUs;
+			if (c.offsetUs) {
+				double age = static_cast<double>(arrivalUs - hubUs) / 1000.0;
+				c.ageMs = c.ageMs ? 0.95 * *c.ageMs + 0.05 * age : age;
+			}
+			c.history.push_back(PitchPoint{hubUs, f.freq, f.stableDb});
+		}
+		if (!c.history.empty() && c.sendingPitch()) setLatest(c.slot, c.history.back());
+		while (!c.history.empty() && c.history.front().hubUs < arrivalUs - kHistoryUs) c.history.pop_front();
+	}
+
+	void logStats(Connection& c, std::int64_t now) {
+		c.lastStatsUs = now;
+		std::ostringstream oss;
+		oss.setf(std::ios::fixed);
+		oss.precision(1);
+		oss << "Slot " << c.slot + 1 << " stats: frames " << c.frames << ", lost " << c.lost;
+		if (c.rttUs) oss << ", rtt " << static_cast<double>(*c.rttUs) / 1000.0 << " ms";
+		if (c.offsetUs) oss << ", clock offset " << static_cast<double>(*c.offsetUs) / 1000.0 << " ms";
+		if (c.ageMs) oss << ", frame age " << *c.ageMs << " ms";
+		if (c.audioPackets) oss << "; audio packets " << c.audioPackets << ", lost " << c.audioLost;
+		if (c.audioDb && c.sendingAudio()) oss << ", level " << *c.audioDb << " dB";
+		log(oss.str());
+	}
+
+	void teardown(Connection& c) {
+		closeQuietly(c.control);
+		closeQuietly(c.pitch);
+		closeQuietly(c.audio);
+		closeQuietly(c.pc);
+		closeQuietly(c.ws);
+	}
+
+	/// Ends a connection, frees its slot and schedules the peer's next attempt.
+	void fail(Connection& c, std::string const& reason, std::int64_t retryUs) {
+		std::shared_ptr<Connection> keep = connections[c.id];  // c must outlive this function
+		log("Slot " + std::to_string(c.slot + 1) + ": " + (c.state == SlotState::Connected ? "disconnected: " : "failed: ") + reason);
+		teardown(c);
+		left(c);
+		flushAudio(c);
+		if (slots[c.slot].conn.get() == &c) {
+			slots[c.slot].conn.reset();
+			slots[c.slot].lastError = reason;
+			setLatest(c.slot, std::nullopt);
+			setLatestColour(c.slot, "");
+		}
+		auto p = peers.find(c.peerKey);
+		if (p != peers.end()) {
+			p->second.connection.reset();
+			p->second.nextAttemptUs = nowUs() + retryUs;
+			if (!p->second.present) peers.erase(p);
+		}
+		connections.erase(c.id);
+	}
+
+	// ---- Snapshot for the UI ----
+
+	void publish(std::int64_t now) {
+		lastSnapshotUs = now;
+		HubView v;
+		v.slotCount = slotCount;
+		v.pairingCode = formatPairingCode(opt.pairingCode);
+		v.peersKnown = static_cast<std::size_t>(std::count_if(peers.begin(), peers.end(), [](auto const& p) { return p.second.present; }));
+		if (!opt.mdns) v.discovery = "mDNS off";
+		else if (browser && browser->available()) v.discovery = "mDNS: browsing for " + std::string(kServiceType);
+		else v.discovery = browser ? browser->error() : "mDNS off";
+		for (std::size_t i = 0; i < slotCount; ++i) {
+			SlotView s;
+			s.index = i;
+			Slot const& slot = slots[i];
+			s.requested = slot.mode;
+			if (!slot.conn) {
+				s.status = slot.lastError.empty() ? "Waiting for a Net Mike" : "Waiting for a Net Mike (last: " + slot.lastError + ")";
+				v.slots.push_back(std::move(s));
+				continue;
+			}
+			Connection const& c = *slot.conn;
+			s.state = c.state;
+			s.address = endpoint(c.host, c.port);
+			switch (c.state) {
+			  case SlotState::Connecting: s.status = "Connecting to " + s.address; break;
+			  case SlotState::Authenticating: s.status = "Authenticating " + s.address; break;
+			  case SlotState::Negotiating: s.status = "Setting up encrypted channel to " + s.address; break;
+			  case SlotState::Connected: s.status = "Connected " + s.address; break;
+			  case SlotState::Waiting: break;
+			}
+			s.playerName = c.playerName;
+			s.colour = c.colour;
+			if (c.rttUs) s.rttMs = static_cast<double>(*c.rttUs) / 1000.0;
+			s.ageMs = c.ageMs;
+			s.frames = c.frames;
+			s.lost = c.lost;
+			s.history.assign(c.history.begin(), c.history.end());
+			if (!c.history.empty()) s.last = c.history.back();
+			s.sending = c.phoneMode;
+			s.muted = c.muted;
+			s.audioPackets = c.audioPackets;
+			s.audioLost = c.audioLost;
+			if (c.sendingAudio() && now - c.lastAudioUs < kAudioLevelHoldUs) s.audioDb = c.audioDb;
+			v.slots.push_back(std::move(s));
+		}
+		std::lock_guard<std::mutex> l(viewMutex);
+		published = std::move(v);
+	}
+};
+
+Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
+	Impl& s = *self;
+	s.opt = std::move(options);
+	s.slotCount = std::min(s.opt.initialSlots, kMaxSlots);
+	s.log("Net Mike hub starting; accepting " + std::to_string(s.slotCount) + " connection(s)");
+	for (auto const& [host, port]: s.opt.manualPeers) s.peerFound(ServiceInfo{"", host, port}, true);
+	if (s.opt.mdns) {
+		std::weak_ptr<Queue> q = s.queue;
+		Impl* impl = &s;
+		s.browser = std::make_unique<Browser>(
+		  [impl, q](bool added, ServiceInfo const& info) {
+			post(q, [impl, added, info] { added ? impl->peerFound(info, false) : impl->peerLost(info.name); });
+		  },
+		  [impl, q](std::string const& line) { post(q, [impl, line] { impl->log("mDNS: " + line); }); });
+		if (!s.browser->available()) s.log("mDNS unavailable: " + s.browser->error());
+	}
+	s.publish(nowUs());
+	s.worker = std::thread([&s] { s.run(); });
+}
+
+Hub::~Hub() {
+	self->browser.reset();  // Stop discovery callbacks first
+	{
+		std::lock_guard<std::mutex> l(self->queue->mutex);
+		self->queue->closed = true;
+		self->quit = true;
+	}
+	self->queue->cv.notify_all();
+	if (self->worker.joinable()) self->worker.join();
+	self->log("Net Mike hub stopped");
+}
+
+void Hub::setSlotCount(std::size_t count) {
+	Impl* impl = self.get();
+	self->post([impl, count] { impl->setSlotCount(count); });
+}
+
+void Hub::setReservedColours(std::vector<std::uint32_t> colours) {
+	Impl* impl = self.get();
+	self->post([impl, colours = std::move(colours)]() mutable { impl->opt.reservedColours = std::move(colours); });
+}
+
+void Hub::setMode(std::size_t slot, SendMode mode) {
+	Impl* impl = self.get();
+	self->post([impl, slot, mode] { impl->setMode(slot, mode); });
+}
+
+void Hub::mixAudio(float* out, std::size_t frames) {
+	self->mixAudio(out, frames);
+}
+
+HubView Hub::view() const {
+	std::lock_guard<std::mutex> l(self->viewMutex);
+	return self->published;
+}
+
+std::optional<PitchPoint> Hub::latestPitch(std::size_t slot) const {
+	std::lock_guard<std::mutex> l(self->latestMutex);
+	return slot < self->latest.size() ? self->latest[slot] : std::nullopt;
+}
+
+std::string Hub::slotColour(std::size_t slot) const {
+	std::lock_guard<std::mutex> l(self->latestMutex);
+	return slot < self->latestColour.size() ? self->latestColour[slot] : std::string();
+}
+
+}  // namespace netmike
