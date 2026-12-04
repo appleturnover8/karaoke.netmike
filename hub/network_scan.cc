@@ -5,6 +5,11 @@
 #include "protocol.hh"
 
 #ifdef _WIN32
+// WSAPoll and the interfaces' prefix lengths need Windows Vista or later; older MinGW headers hide them otherwise
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -176,7 +181,7 @@ ScanResult scanForPhones(std::uint16_t port, std::atomic<bool> const& cancel, st
 			sin.sin_family = AF_INET;
 			sin.sin_port = htons(port);
 			sin.sin_addr.s_addr = htonl(hosts[first + k]);
-			int const r = ::connect(s, reinterpret_cast<sockaddr const*>(&sin), sizeof sin);
+			int const r = ::connect(s, reinterpret_cast<sockaddr const*>(&sin), static_cast<socklen_t>(sizeof sin));
 #ifdef _WIN32
 			bool const pending = r != 0 && ::WSAGetLastError() == WSAEWOULDBLOCK;
 #else

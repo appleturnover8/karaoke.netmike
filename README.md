@@ -24,7 +24,8 @@ documented protocol in your own language.
 ## Features
 
 - **Scan and sing.** Pairing is one QR code on the game's screen; there is nothing to type and no address to find.
-  The game finds the phone on the network by itself (mDNS).
+  The game finds the phone on the network by itself (mDNS). Where the network blocks mDNS, it falls back, as a last
+  resort, to looking for phones on the local network itself ([Finding phones](#finding-phones)).
 - **Pitch, not audio.** 100 pitch frames a second, each one sent four times so that a lost packet costs nothing.
   Clocks are synchronised, so the game knows when each note was sung.
 - **Voice between songs.** The game can ask a phone for its audio (Opus, 48 kHz), to talk through the speakers.
@@ -100,7 +101,7 @@ with test vectors.
 
 | Directory | What it is |
 |---|---|
-| [`hub/`](hub) | **The hub library** (`netmike::hub`): the game's side. Finds phones, connects to them, and gives the game each phone's pitch. |
+| [`hub/`](hub) | **The hub library** (`netmike::hub`): the game's side. Finds phones (and, as a last resort, scans for them: `network_scan.hh`), connects to them, and gives the game each phone's pitch. |
 | [`common/`](common) | The wire protocol, mDNS discovery, and the phone side of a connection |
 | [`testhub/`](testhub) | `testhub`, a console test hub with a live monitor, for trying phones without a game |
 | [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines) |
@@ -115,7 +116,35 @@ with test vectors.
 | | |
 |---|---|
 | **Phone app** | Android 8 or later (64-bit ARM). A desktop build (Linux, Windows, macOS) is for testing. iOS is not done yet. |
-| **Hub library** | C++17. Linux, with mDNS through Avahi. Builds elsewhere, but finds phones by itself only on Linux so far: elsewhere, give it the phones' addresses. |
+| **Hub library** | C++17. **Linux:** mDNS through Avahi. **Windows:** mDNS through the system's own DNS-SD (Windows 10 version 1809 or later). **NOT tested:** written and compiled for Linux only so far, never run on Windows. **macOS:** builds, but has no mDNS yet. Wherever mDNS is missing or blocked, the hub falls back to scanning the network ([Finding phones](#finding-phones)). |
+
+## Finding phones
+
+The hub finds phones with **mDNS**: each phone announces itself on the local network, and the hub listens through
+the operating system's own mDNS service (Avahi on Linux, DNS-SD on Windows). Nothing is probed, and the game needs no
+firewall rule. This is how it should work, and on most home networks it does.
+
+**Fallback: scanning the network.** Some routers, mesh systems and guest networks block the multicast traffic mDNS
+uses, and some platforms have no mDNS here yet. Typing in the phone's address is not a real answer (nobody knows
+it), so as a **last resort** the hub tries TCP port 47300 on every address of the local network.
+
+Scanning a network is not what good software does. It touches every device on the network, and network monitoring
+tools may flag it. So it is tightly limited:
+
+- **Only when needed:** while at least one slot is free and mDNS has found no phone at all. It waits 10 s for mDNS
+  first, then scans again after 30 s, 1 minute, and every 2 minutes, for as long as that lasts. When mDNS finds a
+  phone, or every slot is taken, the scanning stops.
+- **Only the local networks**, only private IPv4 addresses (10/8, 172.16/12, 192.168/16), at most one /24 per
+  network and 1024 addresses in all, 64 at a time.
+- **Only a connection attempt** to port 47300, closed at once without sending anything. An open port is only a
+  candidate: the hub then makes its normal, authenticated connection, and drops anything that does not answer as a
+  Net Mike (for 10 minutes).
+- **Always logged:** why it ran, which networks, how many addresses, how long it took and what it found.
+- **Can be turned off:** `HubOptions::scanFallback = false` (`testhub --no-scan`). A game can also run one on request
+  with `Hub::scanNow()` (testhub: Microphones > Scan network now), for a "Find microphones" button.
+
+The details are at the top of [`hub/network_scan.hh`](hub/network_scan.hh) and in
+[API.md 8.2](docs/API.md#82-discovery-mdns--dns-sd).
 
 ## Version
 

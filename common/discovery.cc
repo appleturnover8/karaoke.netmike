@@ -25,6 +25,9 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <windns.h>
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32  // Missing from older headers
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
