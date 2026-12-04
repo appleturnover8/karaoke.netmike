@@ -60,7 +60,7 @@ struct HubView {
 	std::size_t slotCount = 0;
 	std::vector<SlotView> slots;  ///< One per configured slot
 	std::string pairingCode;      ///< Formatted for display
-	std::string discovery;        ///< Discovery status line
+	std::string discovery;        ///< Discovery status line, with the fallback network scan's if it has run
 	std::size_t peersKnown = 0;
 };
 
@@ -68,6 +68,15 @@ struct HubOptions {
 	std::string pairingCode;  ///< Normalised (see normalisePairingCode)
 	std::vector<std::pair<std::string, std::uint16_t>> manualPeers;  ///< Numeric addresses, used besides mDNS
 	bool mdns = true;
+	/// FALLBACK ONLY: whether the hub may scan the local network for phones by itself when mDNS does not find them.
+	/// Scanning a network is not what good software does (see network_scan.hh), so this is a last resort, logged
+	/// every time it runs. It runs only while (a) at least one slot is free and (b) mDNS has found no phone at all
+	/// (mDNS off, unavailable on this platform, or blocked by the network): first kScanFirstDelay (10 s) after that
+	/// began, then 30 s, 1 minute, and every 2 minutes after the scan before, for as long as both still hold. It tries
+	/// TCP port 47300 on the private IPv4 networks this computer is on; the hub then connects to whatever answered
+	/// as it would to a phone mDNS found, and drops (for 10 minutes) anything that does not answer as a Net Mike.
+	/// false: never scan by itself; Hub::scanNow() still does.
+	bool scanFallback = true;
 	std::size_t initialSlots = 0;  ///< 0 = not accepting Net Mikes, the default
 	/// Colours (0xRRGGBB) that other microphones already show. A phone that asks for a colour too like one of these,
 	/// or like another phone's, is given the nearest colour that is not (see distinctColour).
@@ -97,6 +106,9 @@ class Hub {
 	/// Mixes the audio of every phone in audio mode into out (overwritten): mono, kAudioRate. Silence while there is
 	/// none. Call from the audio output callback; safe from any one thread.
 	void mixAudio(float* out, std::size_t frames);
+	/// Runs the fallback network scan now (see HubOptions::scanFallback), unless one is running, whatever mDNS has
+	/// found: for a game's "Find microphones" button, when a phone is waiting and has not been found. Logged.
+	void scanNow();
 	/// The latest snapshot, at most ~50 ms old.
 	HubView view() const;
 	/// The newest pitch frame of the phone in slot (0-based), if it has a connected phone that has sent any since it

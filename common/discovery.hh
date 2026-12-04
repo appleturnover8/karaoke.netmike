@@ -1,8 +1,11 @@
 #pragma once
 
-// mDNS / DNS-SD through the operating system's own responder (Avahi on Linux). Using the system service matters:
-// it already has a firewall allowance, whereas a responder inside Performous would need an inbound rule.
-// Windows (DnsServiceBrowse) and macOS (dns_sd) are not implemented in this proof of concept.
+// mDNS / DNS-SD through the operating system's own responder. Using the system service matters: it already has a
+// firewall allowance, whereas a responder inside Performous would need an inbound rule.
+//   Linux:   Avahi, browsing and advertising.
+//   Windows: the system's DNS-SD (DnsServiceBrowse, Windows 10 version 1809 or later), browsing only. NOT TESTED yet.
+//   macOS:   not done yet (dns_sd).
+// Where mDNS is missing or the network blocks it, the hub falls back to scanning the network (hub/network_scan.hh).
 
 #include <cstdint>
 #include <functional>

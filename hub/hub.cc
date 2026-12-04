@@ -1,6 +1,7 @@
 #include "hub.hh"
 
 #include "discovery.hh"
+#include "network_scan.hh"
 
 #include <nlohmann/json.hpp>
 #include <opus.h>
@@ -13,7 +14,10 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <iomanip>
+#include <iterator>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -49,6 +53,12 @@ namespace {
 	constexpr std::size_t kAudioMaxSamples = kAudioRate * 200 / 1000;
 	constexpr std::uint32_t kMaxConcealFrames = 3;  // Longer gaps are skipped rather than filled with made-up sound
 	constexpr std::int64_t kAudioLevelHoldUs = 500'000;
+	// Fallback network scan (HubOptions::scanFallback, network_scan.hh): how long mDNS gets first, then the intervals
+	// between scans while still needed (the last one repeats), and how long an address that answered but not as a
+	// Net Mike is left alone
+	constexpr std::int64_t kScanFirstDelayUs = 10'000'000;
+	constexpr std::int64_t kScanIntervalsUs[] = {30'000'000, 60'000'000, 120'000'000};
+	constexpr std::int64_t kScanIgnoreUs = 600'000'000;
 
 	struct OpusDecoderDeleter { void operator()(OpusDecoder* d) const { opus_decoder_destroy(d); } };
 
@@ -108,6 +118,7 @@ struct Hub::Impl {
 		std::shared_ptr<rtc::DataChannel> control, pitch, audio;
 		std::string phoneNonce, hubNonce;
 		enum class Expect { Challenge, AuthOk, Answer, Nothing } expect = Expect::Challenge;
+		bool spoke = false;  ///< Sent a Net Mike signalling message (challenge or error): it is a Net Mike
 		bool pcConnected = false, controlOpen = false, pitchOpen = false, audioOpen = false;
 		std::string playerName, colour;
 		bool joined = false;  ///< Said hello: HubOptions::onPlayer was told it joined, so must be told it left
@@ -140,6 +151,7 @@ struct Hub::Impl {
 		std::string label, host;
 		std::uint16_t port = 0;
 		bool manual = false, present = true;
+		bool scanned = false;  ///< Found by the fallback network scan: only an open port until it speaks
 		std::int64_t nextAttemptUs = 0;
 		std::optional<std::uint64_t> connection;
 	};
@@ -166,6 +178,18 @@ struct Hub::Impl {
 	std::uint64_t nextConnId = 1;
 	std::int64_t lastSnapshotUs = 0;
 	std::unique_ptr<Browser> browser;
+	// Fallback network scan (network_scan.hh). The worker owns these; the destructor joins scanThread once the worker
+	// has stopped, after setting scanCancel.
+	std::thread scanThread;
+	std::atomic<bool> scanCancel{false};
+	bool scanRunning = false;
+	std::int64_t scanNeededSinceUs = 0;  // When the fallback last became needed; 0 while it is not
+	std::int64_t nextScanUs = 0;
+	std::size_t scansSinceNeeded = 0;    // Picks the interval
+	std::size_t scansTotal = 0;
+	std::int64_t lastScanEndUs = 0;
+	std::size_t lastScanFound = 0;
+	std::map<std::string, std::int64_t> scanIgnored;  // Endpoint -> until when: its port was open, but not a Net Mike
 	// Shared with the audio output thread
 	std::mutex audioMutex;
 	std::map<std::uint64_t, AudioStream> audioStreams;  // By connection id
@@ -238,12 +262,124 @@ struct Hub::Impl {
 		if (slotCount > 0) {
 			for (auto& [key, peer]: peers) {
 				if (!peer.present || peer.connection || now < peer.nextAttemptUs) continue;
+				if (sameEndpointElsewhere(key, peer)) continue;
 				auto free = std::find_if(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(slotCount), [](Slot const& s) { return !s.conn; });
 				if (free == slots.begin() + static_cast<std::ptrdiff_t>(slotCount)) break;
 				connect(key, peer, static_cast<std::size_t>(free - slots.begin()), now);
 			}
 		}
+		scheduleScan(now);
 		if (now - lastSnapshotUs >= kSnapshotIntervalUs) publish(now);
+	}
+
+	/// The same phone can be known twice (mDNS and --peer, or mDNS and a scan): connect to it only once, and to a
+	/// scanned address only if nothing else knows it.
+	bool sameEndpointElsewhere(std::string const& key, Peer const& peer) const {
+		for (auto const& [otherKey, other]: peers) {
+			if (otherKey == key || other.host != peer.host || other.port != peer.port) continue;
+			if (other.connection || (peer.scanned && other.present && !other.scanned)) return true;
+		}
+		return false;
+	}
+
+	// ---- Fallback network scan (see network_scan.hh: a last resort) ----
+
+	/// Starts a scan when it is needed: a slot is free and mDNS has found no phone (HubOptions::scanFallback).
+	void scheduleScan(std::int64_t now) {
+		if (scanRunning) return;
+		bool const freeSlot = std::any_of(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(slotCount), [](Slot const& s) { return !s.conn; });
+		bool const mdnsFound = std::any_of(peers.begin(), peers.end(), [](auto const& p) { return p.second.present && p.first.rfind("mdns:", 0) == 0; });
+		if (!opt.scanFallback || !freeSlot || mdnsFound) {
+			scanNeededSinceUs = 0;
+			return;
+		}
+		if (!scanNeededSinceUs) {
+			scanNeededSinceUs = now;
+			scansSinceNeeded = 0;
+			nextScanUs = now + kScanFirstDelayUs;
+		}
+		if (now < nextScanUs) return;
+		std::string why;
+		if (!opt.mdns) why = "mDNS is off";
+		else if (!browser || !browser->available()) why = "mDNS is unavailable (" + (browser ? browser->error() : std::string("not started")) + ")";
+		else why = "mDNS has found no Net Mike in " + std::to_string((now - scanNeededSinceUs) / 1'000'000) + " s";
+		startScan(why + ", and a slot is free");
+	}
+
+	void startScan(std::string const& why) {
+		if (scanRunning) return;
+		if (scanThread.joinable()) scanThread.join();  // The last one, finished
+		scanRunning = true;
+		++scansTotal;
+		log("Network scan #" + std::to_string(scansTotal) + " starting. FALLBACK ONLY, because " + why + ": trying TCP port "
+		  + std::to_string(kDefaultPort) + " on the local network to find phones that mDNS has not (see network_scan.hh)");
+		std::weak_ptr<Queue> q = queue;
+		std::atomic<bool> const* cancel = &scanCancel;
+		Impl* impl = this;
+		scanThread = std::thread([impl, q, cancel] {
+			auto line = [impl, q](std::string const& text) { netmike::post(q, [impl, text] { impl->log("Network scan: " + text); }); };
+			ScanResult r = scanForPhones(kDefaultPort, *cancel, line);
+			netmike::post(q, [impl, r = std::move(r)] { impl->scanDone(r); });
+		});
+	}
+
+	void scanDone(ScanResult const& r) {
+		std::int64_t const now = nowUs();
+		scanRunning = false;
+		++scansSinceNeeded;
+		lastScanEndUs = now;
+		std::set<std::string> found;
+		if (!r.error.empty()) {
+			log("Network scan #" + std::to_string(scansTotal) + " could not run: " + r.error);
+		} else {
+			std::string list;
+			for (std::string const& host: r.open) {
+				std::string const ep = endpoint(host, kDefaultPort);
+				list += (list.empty() ? "" : ", ") + ep;
+				auto ignored = scanIgnored.find(ep);
+				if (ignored != scanIgnored.end() && now < ignored->second) {
+					list += " (not a Net Mike, ignored)";
+					continue;
+				}
+				if (ignored != scanIgnored.end()) scanIgnored.erase(ignored);
+				found.insert(host);
+			}
+			std::ostringstream secs;
+			secs << std::fixed << std::setprecision(1) << static_cast<double>(r.elapsedUs) / 1e6;
+			log("Network scan #" + std::to_string(scansTotal) + " finished in " + secs.str() + " s: " + std::to_string(r.probed) + " addresses tried, port open on " + std::to_string(r.open.size())
+			  + (list.empty() ? "" : ": " + list));
+		}
+		lastScanFound = found.size();
+		// Scanned peers this scan did not find again are gone, once not connected
+		for (auto it = peers.begin(); it != peers.end();) {
+			Peer& p = it->second;
+			if (p.scanned && p.present && !found.count(p.host)) {
+				log("Network scan: " + p.label + " no longer answers");
+				p.present = false;
+				if (!p.connection) { it = peers.erase(it); continue; }
+			}
+			++it;
+		}
+		for (std::string const& host: found) {
+			std::string const ep = endpoint(host, kDefaultPort);
+			auto [it, inserted] = peers.try_emplace("scan:" + ep);
+			Peer& p = it->second;
+			if (inserted) log("Network scan: trying " + ep + " as a Net Mike");
+			p.label = ep;
+			p.host = host;
+			p.port = kDefaultPort;
+			p.scanned = true;
+			p.present = true;
+		}
+		std::size_t const step = std::min(scansSinceNeeded, std::size(kScanIntervalsUs)) - 1;
+		nextScanUs = now + kScanIntervalsUs[step];
+		if (scanNeededSinceUs)
+			log("Network scan: next in " + std::to_string(kScanIntervalsUs[step] / 1'000'000) + " s, if mDNS has still found no Net Mike and a slot is still free");
+	}
+
+	void scanNow() {
+		if (scanRunning) { log("Network scan requested, but one is already running"); return; }
+		startScan("it was asked for (Hub::scanNow)");
 	}
 
 	void setSlotCount(std::size_t count) {
@@ -344,11 +480,13 @@ struct Hub::Impl {
 		std::string type = getString(j, "t").value_or("");
 		std::string slotName = "Slot " + std::to_string(c.slot + 1);
 		if (type == "error") {
+			c.spoke = true;  // A Net Mike refusing (busy, or another pairing code) is still a Net Mike
 			std::string msg = getString(j, "message").value_or("unspecified");
 			return fail(c, "phone refused: " + msg, msg == "authentication failed" ? kAuthRetryUs : kRetryUs);
 		}
 		using Expect = Connection::Expect;
 		if (type == "challenge" && c.expect == Expect::Challenge) {
+			c.spoke = true;
 			auto nonce = getString(j, "nonce");
 			if (getInt(j, "v").value_or(0) != kProtocolVersion) return fail(c, "unsupported protocol version", kAuthRetryUs);
 			if (!nonce || !isNonce(*nonce)) return fail(c, "bad challenge", kRetryUs);
@@ -708,7 +846,14 @@ struct Hub::Impl {
 		if (p != peers.end()) {
 			p->second.connection.reset();
 			p->second.nextAttemptUs = nowUs() + retryUs;
-			if (!p->second.present) peers.erase(p);
+			// A scanned address whose open port did not answer as a Net Mike: something else listens there
+			bool const notNetMike = p->second.scanned && !c.spoke;
+			if (notNetMike) {
+				std::string const ep = endpoint(c.host, c.port);
+				scanIgnored[ep] = nowUs() + kScanIgnoreUs;
+				log("Network scan: " + ep + " did not answer as a Net Mike; not trying it again for " + std::to_string(kScanIgnoreUs / 60'000'000) + " minutes");
+			}
+			if (!p->second.present || notNetMike) peers.erase(p);
 		}
 		connections.erase(c.id);
 	}
@@ -724,6 +869,8 @@ struct Hub::Impl {
 		if (!opt.mdns) v.discovery = "mDNS off";
 		else if (browser && browser->available()) v.discovery = "mDNS: browsing for " + std::string(kServiceType);
 		else v.discovery = browser ? browser->error() : "mDNS off";
+		if (scanRunning) v.discovery += "; fallback network scan running";
+		else if (lastScanEndUs) v.discovery += "; fallback network scan found " + std::to_string(lastScanFound) + ", " + std::to_string((now - lastScanEndUs) / 1'000'000) + " s ago";
 		for (std::size_t i = 0; i < slotCount; ++i) {
 			SlotView s;
 			s.index = i;
@@ -786,6 +933,7 @@ Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
 
 Hub::~Hub() {
 	self->browser.reset();  // Stop discovery callbacks first
+	self->scanCancel = true;  // A running scan stops within ~100 ms; what it posts after the queue closes is dropped
 	{
 		std::lock_guard<std::mutex> l(self->queue->mutex);
 		self->queue->closed = true;
@@ -793,6 +941,7 @@ Hub::~Hub() {
 	}
 	self->queue->cv.notify_all();
 	if (self->worker.joinable()) self->worker.join();
+	if (self->scanThread.joinable()) self->scanThread.join();  // Only the worker starts it, so only now is it settled
 	self->log("Net Mike hub stopped");
 }
 
@@ -804,6 +953,11 @@ void Hub::setSlotCount(std::size_t count) {
 void Hub::setReservedColours(std::vector<std::uint32_t> colours) {
 	Impl* impl = self.get();
 	self->post([impl, colours = std::move(colours)]() mutable { impl->opt.reservedColours = std::move(colours); });
+}
+
+void Hub::scanNow() {
+	Impl* impl = self.get();
+	self->post([impl] { impl->scanNow(); });
 }
 
 void Hub::setMode(std::size_t slot, SendMode mode) {

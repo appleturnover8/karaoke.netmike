@@ -40,8 +40,9 @@ set_target_properties(performous_analyzer PROPERTIES POSITION_INDEPENDENT_CODE O
 add_library(performous::analyzer ALIAS performous_analyzer)
 endif()
 
-# mDNS goes through the OS's own service, which already has a firewall allowance. Only Avahi (Linux desktop) is
-# implemented natively; Android advertises through NsdManager in Kotlin.
+# mDNS goes through the OS's own service, which already has a firewall allowance: Avahi on Linux; on Windows the
+# system's DNS-SD (DnsServiceBrowse, Windows 10 version 1809 or later, loaded at run time; browsing only, and NOT
+# tested yet); Android advertises through NsdManager in Kotlin. macOS (dns_sd) is not done yet.
 if(NOT ANDROID)
 	find_package(PkgConfig QUIET)
 	if(PkgConfig_FOUND)
@@ -60,6 +61,8 @@ if(AVAHI_FOUND)
 	target_link_libraries(netmike_common PUBLIC PkgConfig::AVAHI)
 	target_compile_definitions(netmike_common PUBLIC NETMIKE_HAVE_AVAHI)
 	message(STATUS "Net Mike mDNS discovery: Avahi")
+elseif(WIN32)
+	message(STATUS "Net Mike mDNS discovery: Windows DNS-SD (browsing only; NOT tested)")
 else()
 	message(STATUS "Net Mike mDNS discovery: none in native code")
 endif()
@@ -73,9 +76,13 @@ if(NETMIKE_BUILD_PHONE)
 	list(APPEND _netmike_own_targets netmike_phone)
 endif()
 if(NETMIKE_BUILD_HUB)
-	add_library(netmike_hub STATIC "${NETMIKE_DIR}/hub/hub.cc" "${NETMIKE_DIR}/hub/colour_spacing.cc")
+	# network_scan.cc: the fallback when mDNS finds no phone (a last resort; see the comment at its top)
+	add_library(netmike_hub STATIC "${NETMIKE_DIR}/hub/hub.cc" "${NETMIKE_DIR}/hub/colour_spacing.cc" "${NETMIKE_DIR}/hub/network_scan.cc")
 	target_include_directories(netmike_hub PUBLIC "${NETMIKE_DIR}/hub")
 	target_link_libraries(netmike_hub PUBLIC netmike_common PRIVATE netmike::opus)
+	if(WIN32)
+		target_link_libraries(netmike_hub PRIVATE ws2_32 iphlpapi)  # The scan's sockets and interface list
+	endif()
 	set_target_properties(netmike_hub PROPERTIES POSITION_INDEPENDENT_CODE ON)
 	add_library(netmike::hub ALIAS netmike_hub)
 	list(APPEND _netmike_own_targets netmike_hub)

@@ -31,6 +31,8 @@ namespace {
 		  "  --no-piano          Start with the piano off (Audio > Piano on/off): pitch data is not played as notes\n"
 		  "  --peer HOST[:PORT]  Also connect to this Net Mike; numeric local address (repeatable)\n"
 		  "  --no-mdns           Do not look for Net Mikes with mDNS\n"
+		  "  --no-scan           Never scan the network for Net Mikes by itself (the fallback when mDNS finds none;\n"
+		  "                      Microphones > Scan network now still does)\n"
 		  "  --log FILE          Log file (default testhub.log)\n"
 		  "  --verbose           Include libdatachannel debug output in the log\n";
 	}
@@ -88,6 +90,7 @@ int main(int argc, char** argv) {
 			opt.manualPeers.emplace_back(host, port);
 		}
 		else if (arg == "--no-mdns") opt.mdns = false;
+		else if (arg == "--no-scan") opt.scanFallback = false;
 		else if (arg == "--log") logPath = value();
 		else if (arg == "--verbose") verbose = true;
 		else if (arg == "-h" || arg == "--help") { usage(argv[0]); return 0; }
