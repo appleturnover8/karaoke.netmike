@@ -142,7 +142,7 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 ### Built on its own
 
     cmake -S . -B build
-    cmake --build build -j
+    cmake --build build -j --config Release
 
 This builds `build/testhub/testhub`, `build/examples/minimal_hub` and every library.
 
@@ -967,8 +967,8 @@ Build and install it (needs JDK 17, CMake 3.28 and Ninja on `PATH`, and the Andr
 29.0.14206865; see `phoneapp/README.md`):
 
     cd phoneapp
-    ./gradlew :androidApp:assembleDebug
-    adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+    ./gradlew :androidApp:assembleRelease
+    adb install -r androidApp/build/outputs/apk/release/androidApp-release.apk
 
 In the app: choose a player name and colour, tap Scan to Connect, and scan the game's QR code (or tap "QR code
 failed? Type code"). The app then listens until a hub connects, and shows what it is sending: "Sending Pitch Data"

@@ -22,8 +22,12 @@ Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying i
 Needs JDK 17+, CMake 3.28+ and Ninja on PATH (the Android SDK's CMake 3.22 is too old), and for Android the SDK with
 platform 37 and NDK 29.0.14206865. Put `sdk.dir=...` in `local.properties`, or set `ANDROID_HOME`.
 
-    ./gradlew :androidApp:assembleDebug           # ends "Android APK at <path>"
-    adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+    ./gradlew :androidApp:assembleRelease         # ends "Android APK at <path>"
+    adb install -r androidApp/build/outputs/apk/release/androidApp-release.apk
+
+Release builds only: optimised native code (the pitch analysis runs in real time) and minified Kotlin. The debug
+variant is switched off, so there is no assembleDebug. With no release key, the release APK is signed with the
+debug key, which `adb install` accepts; use a real key before publishing it.
 
     ./gradlew :composeApp:run                     # desktop; builds native/ with the system CMake first
     NETMIKE_MIC=tone ./gradlew :composeApp:run --args="--code <pairing code> --name Tone --start"

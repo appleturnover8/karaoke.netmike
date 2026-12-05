@@ -24,7 +24,7 @@ Shared with the phone app (`../phoneapp`):
 From the repository's top directory:
 
     cmake -S . -B build
-    cmake --build build -j
+    cmake --build build -j --config Release
 
 Needs CMake 3.28+, a C++17 compiler, OpenSSL 3, ncursesw and PortAudio (`portaudio19-dev`); Avahi
 (`libavahi-client-dev`) for mDNS on Linux. Installed copies of nlohmann/json, libdatachannel, Opus (`libopus-dev`)

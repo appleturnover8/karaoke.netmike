@@ -61,15 +61,15 @@ The full protocol, the C++ API and a step-by-step integration guide are in **[do
 Build the test hub and the example (Linux; the packages needed are listed in [docs/API.md](docs/API.md#3-building-the-hub-library)):
 
     cmake -S . -B build
-    cmake --build build -j
+    cmake --build build -j --config Release
     build/testhub/testhub
 
 Build the phone app and install it on an Android phone connected with USB (needs the Android SDK and NDK; see
 [phoneapp/README.md](phoneapp/README.md)):
 
     cd phoneapp
-    ./gradlew :androidApp:assembleDebug
-    adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+    ./gradlew :androidApp:assembleRelease
+    adb install -r androidApp/build/outputs/apk/release/androidApp-release.apk
 
 In the app, tap Scan to Connect and scan the QR code `testhub` opened. `testhub` finds the phone and graphs its pitch
 as you sing.

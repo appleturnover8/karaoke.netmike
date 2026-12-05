@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 appleturnover8
 # Net Mike: phones as karaoke microphones over the local network.
 #
-#   cmake -S . -B build && cmake --build build -j
+#   cmake -S . -B build && cmake --build build -j --config Release
 #
 # On its own this builds the libraries, the console test hub (testhub) and the minimal example hub. Added to a game
 # with add_subdirectory() or FetchContent, it builds only the libraries the game links: netmike::hub (see
@@ -10,6 +10,13 @@
 cmake_minimum_required(VERSION 3.28)  # FetchContent_Declare(EXCLUDE_FROM_ALL)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _netmike_version LIMIT_COUNT 1)
 project(netmike VERSION ${_netmike_version} LANGUAGES C CXX)
+
+# Release unless asked otherwise: the pitch analysis and the hub run in real time, and an unoptimised build is several
+# times slower. Only when built on its own: a game that adds Net Mike chooses for itself. Multi-configuration
+# generators (Visual Studio, Xcode) choose at build time: --config Release.
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release unless asked otherwise)" FORCE)
+endif()
 
 if(PROJECT_IS_TOP_LEVEL)
 	set(CMAKE_CXX_STANDARD 17)

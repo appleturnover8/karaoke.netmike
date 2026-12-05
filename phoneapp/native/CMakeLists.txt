@@ -6,6 +6,13 @@
 cmake_minimum_required(VERSION 3.28)
 project(netmike_native C CXX)
 
+# Gradle always says which build type; this is for building it by hand.
+# Release unless asked otherwise: the pitch analysis and the hub run in real time, and an unoptimised build is several
+# times slower. Multi-configuration generators (Visual Studio, Xcode) choose at build time: --config Release.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release unless asked otherwise)" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

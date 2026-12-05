@@ -56,6 +56,8 @@ android {
 
     buildTypes {
         getByName("release") {
+            // Fully optimised native code (AGP's default for release is RelWithDebInfo)
+            externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -78,9 +80,12 @@ dependencies {
     implementation(project(":composeApp"))
 }
 
-// Says where the APK is when an assemble task (assembleDebug, assembleRelease) finishes. The path comes from AGP, so
+// Says where the APK is when an assemble task (assembleRelease) finishes. The path comes from AGP, so
 // it stays right if AGP moves its outputs.
 androidComponents {
+    // Release builds only: the debug variant compiles the native pitch analysis unoptimised, too slow to sing with.
+    // The release build is debug-signed, so `adb install` takes it without a release key.
+    beforeVariants(selector().withBuildType("debug")) { it.enable = false }
     onVariants { variant ->
         val apkDir = variant.artifacts.get(SingleArtifact.APK)
         val assemble = "assemble" + variant.name.replaceFirstChar { it.uppercase() }
