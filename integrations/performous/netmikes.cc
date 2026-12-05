@@ -32,6 +32,9 @@ namespace {
 	constexpr std::int64_t kStaleUs = 250'000;
 	/// Analyzer needs a sample rate, though a remote one never analyses any audio.
 	constexpr double kUnusedRate = 48000.0;
+	/// How loud a phone's voice is played: as Analyzer::output() plays a wired microphone, since the phone sends its
+	/// microphone unprocessed too (no automatic gain control).
+	constexpr float kVoiceGain = 5.0f;
 
 	struct State {
 		// The hub, shared with the microphones' remote sources, which run on the singing engine's thread
@@ -47,6 +50,8 @@ namespace {
 		std::string hubName;
 		std::vector<std::uint32_t> reserved;  ///< What the hub was last told the other microphones show
 		std::optional<std::size_t> announced;  ///< The number of network players last logged as accepted
+		std::optional<SendMode> mode;    ///< What the phones were last asked to send
+		std::size_t modeSlots = 0;       ///< To how many slots
 	};
 	State& state() {
 		static State s;
@@ -58,6 +63,45 @@ namespace {
 		std::lock_guard<std::mutex> l(s.hubMutex);
 		return s.hub;
 	}
+
+	/// Plays the phones that send their voice, for Audio::setPassThroughSource(): Hub::mixAudio() gives mono at
+	/// kAudioRate, and Performous wants stereo at its output's rate. Only the audio output callback calls it.
+	class VoicePlayer {
+	  public:
+		void operator()(float* begin, float* end, double rate) {
+			auto const frames = static_cast<std::size_t>(end - begin) / 2;
+			if (frames == 0 || rate <= 0.0) return;
+			// Never wait in the audio callback. Holding hubMutex (rather than taking a copy of the hub) also means
+			// the hub is never destroyed on this thread.
+			State& s = state();
+			std::unique_lock<std::mutex> l(s.hubMutex, std::try_to_lock);
+			if (!l.owns_lock() || !s.hub) return;
+			double const step = kAudioRate / rate;
+			// Linear interpolation: the last frame reads m_in[k] and m_in[k + 1]
+			auto const needed = static_cast<std::size_t>(m_pos + static_cast<double>(frames - 1) * step) + 2;
+			if (needed > m_in.size()) {
+				auto const have = m_in.size();
+				m_in.resize(needed);
+				s.hub->mixAudio(m_in.data() + have, needed - have);
+			}
+			l.unlock();
+			for (std::size_t i = 0; i < frames; ++i) {
+				double const p = m_pos + static_cast<double>(i) * step;
+				auto const k = static_cast<std::size_t>(p);
+				float const f = static_cast<float>(p - static_cast<double>(k));
+				float const sample = kVoiceGain * (m_in[k] + f * (m_in[k + 1] - m_in[k]));
+				begin[2 * i] += sample;
+				begin[2 * i + 1] += sample;
+			}
+			m_pos += static_cast<double>(frames) * step;
+			auto const used = std::min(static_cast<std::size_t>(m_pos), m_in.size());
+			m_in.erase(m_in.begin(), m_in.begin() + static_cast<std::ptrdiff_t>(used));
+			m_pos -= static_cast<double>(used);
+		}
+	  private:
+		std::vector<float> m_in;  ///< Voice received and not yet played, at kAudioRate
+		double m_pos = 0.0;       ///< Where in m_in the next output frame is
+	};
 
 	std::string hostName() {
 		std::string name;
@@ -163,6 +207,7 @@ void updateMicrophones(Audio& audio) {
 	if (wanted == 0 || wanted == s.failedSlots) {
 		syncAnalyzers(audio, 0, nullptr);
 		if (s.running) {
+			audio.setPassThroughSource({});
 			std::shared_ptr<Hub> old;
 			{
 				std::lock_guard<std::mutex> l(s.hubMutex);
@@ -205,6 +250,8 @@ void updateMicrophones(Audio& audio) {
 		s.everStarted = true;
 		s.slots = count;
 		s.reserved = reserved;
+		s.mode.reset();  // A new hub: every slot asks for pitch
+		audio.setPassThroughSource(VoicePlayer());
 	}
 	auto hub = currentHub();
 	if (reserved != s.reserved) {
@@ -217,6 +264,18 @@ void updateMicrophones(Audio& audio) {
 	}
 	syncAnalyzers(audio, count, hub.get());
 	announce(s, count);
+}
+
+void updateSendMode(Audio& audio) {
+	State& s = state();
+	if (!s.running) return;
+	bool const singing = audio.isSinging() && !audio.isPaused();
+	SendMode const mode = !singing && config["audio/pass-through"].b() ? SendMode::Audio : SendMode::Pitch;
+	if (s.mode == mode && s.modeSlots == s.slots) return;
+	auto hub = currentHub();
+	for (std::size_t slot = 0; slot < s.slots; ++slot) hub->setMode(slot, mode);
+	s.mode = mode;
+	s.modeSlots = s.slots;
 }
 
 void shutdownHub() {

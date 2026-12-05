@@ -466,12 +466,13 @@ other microphone looks like.
 
 ## 7. How Performous does it
 
-`integrations/performous/netmikes.cc` (about 240 lines) is Performous' whole integration. It adds three functions
-to the game, called from three places:
+`integrations/performous/netmikes.cc` (about 300 lines) is Performous' whole integration. It adds four functions
+to the game, called from four places:
 
 | Function | Called from | What it does |
 |---|---|---|
 | `updateMicrophones(Audio&)` | The main menu, every frame | Starts, resizes or stops the hub to match the setting, and keeps one microphone per slot |
+| `updateSendMode(Audio&)` | The main loop, every frame, after any screen change | Asks the phones for pitch while someone sings, else for their voice |
 | `menuNotice()` | The main menu, when drawing | The pairing code and URI, while the hub accepts phones |
 | `shutdownHub()` | `main()`, at exit | Stops the hub, then `rtc::Cleanup()` |
 
@@ -523,7 +524,23 @@ notices take turns, 7 seconds each.
 
 **Events.** `onPlayer` logs "Network Player "NAME" joined the game" or "left the game".
 
-**Pitch mode only.** Performous does not call `setMode()` or `mixAudio()` yet, so phones stay in pitch mode.
+**Pitch while singing, voice the rest of the time.** Performous marks when someone sings: a song from its start
+until the score screen, and the practice screen (`Audio::setSinging()`). `updateSendMode()` asks every slot for
+`SendMode::Pitch` while someone sings and the song is not paused. The rest of the time (the menus, the song browser,
+a paused song, the score screen) it asks for `SendMode::Audio` if `audio/pass-through` (Microphone pass-through) is
+on, so phones send their voice only when it will be played; else for pitch. It calls `setMode()` only when that
+changes, or when the number of slots does.
+
+The practice screen counts as singing, so phones send pitch there: the screen shows the pitch each microphone
+hears, and a phone sending its voice sends no pitch. The voice would also come too late to sing along with: the
+jitter buffer alone holds 60 to 200 ms.
+
+**Playing the voice.** While the hub runs, Performous' audio output plays the phones' voice with the wired
+microphones' pass-through, by the same rules: only while `audio/pass-through` is on, the music turned down by
+`audio/pass-through_ratio`, and at the same gain as a wired microphone (5x: the phone sends its microphone
+unprocessed). `updateMicrophones()` gives Performous a `VoicePlayer` (`Audio::setPassThroughSource()`), which the
+audio callback calls: it takes `mixAudio()`'s mono 48 kHz, resamples it linearly to the output's rate, and adds it
+to both channels. It never waits there: if the hub is being started or stopped, it plays nothing for that callback.
 
 **Building.** `integrations/performous/NetMikeGame.cmake` adds all of this to the `performous` target as
 `ENABLE_NETMIKE` says: `AUTO` (the default) builds it if every dependency is installed and downloads nothing; `ON`

@@ -5,23 +5,28 @@ through it ("How Performous does it").
 
 | File | What it does |
 |---|---|
-| `netmikes.hh`, `netmikes.cc` | Runs the hub as the `audio/net_mikes` setting says, gives each slot a microphone (an `Analyzer` fed by the hub), and gives the main menu its pairing code and QR code |
+| `netmikes.hh`, `netmikes.cc` | Runs the hub as the `audio/net_mikes` setting says, gives each slot a microphone (an `Analyzer` fed by the hub), switches the phones between pitch (while someone sings) and voice (otherwise, played with the microphone pass-through), and gives the main menu its pairing code and QR code |
 | `NetMikeGame.cmake` | Adds the above to the `performous` target as `ENABLE_NETMIKE` says (AUTO, ON or OFF) |
 
-These build only inside Performous, because they use its `Audio`, `Analyzer`, configuration and logging.
+These build only inside Performous, because they use its `Audio`, `Analyzer`, configuration and logging. They need
+Performous' branch `phone-microphone`, which has what they use from it: remote microphones
+(`Analyzer::setRemoteSource()`), `Audio::setSinging()` and `Audio::isSinging()`, and `Audio::setPassThroughSource()`.
 
-Performous currently keeps its own copy of Net Mike in `game/netmike/` (branch `phone-microphone`). These files are
-already arranged for Performous to use this repository instead, for example as a submodule:
+That branch has this repository as the submodule `3rdparty/netmike`, and includes these files from there:
 
 ```cmake
 # game/CMakeLists.txt, after the performous target
-include("${CMAKE_SOURCE_DIR}/3rdparty/netmike/integrations/performous/NetMikeGame.cmake")
+include("${NETMIKE_SOURCE_DIR}/integrations/performous/NetMikeGame.cmake")
 ```
 
-Performous then calls into it from three places:
+`NETMIKE_SOURCE_DIR` is the submodule unless set: `-DNETMIKE_SOURCE_DIR=/path/to/performous.netmike` builds
+Performous with another checkout, for working on both at once.
+
+Performous then calls into it from four places:
 
 | Where | Call |
 |---|---|
 | `game/screen_intro.cc`, every frame the main menu is shown | `netmike::updateMicrophones(m_audio)` |
 | `game/screen_intro.cc`, drawing the main menu's notices | `netmike::menuNotice()`: the pairing code and the `netmike://pair?...` URI for the QR code |
+| `game/main.cc`, every frame, after any screen change | `netmike::updateSendMode(audio)` |
 | `game/main.cc`, at exit | `netmike::shutdownHub()` |
