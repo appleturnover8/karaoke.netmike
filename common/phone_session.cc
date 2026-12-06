@@ -4,6 +4,8 @@
 
 #include "analyzer.hh"
 #include "discovery.hh"
+#include "usdx_pitch.hh"
+#include "vocaluxe_pitch.hh"
 
 #include <nlohmann/json.hpp>
 #include <opus.h>
@@ -133,6 +135,7 @@ struct PhoneSession::Impl {
 	// What to send; written by the network threads and setMuted(), read by the capture thread
 	std::atomic<SendMode> mode{SendMode::Pitch};
 	std::atomic<bool> muted{false};
+	std::atomic<PitchAnalyzer> analyzerKind{PitchAnalyzer::Performous};  // Which pitch analysis the hub asked for
 	/// When the hub last pinged; written by libdatachannel's thread, read by the worker's tick
 	std::atomic<std::int64_t> lastPingUs{0};
 	// Network, worker thread only (except the pitch and audio channels, which the capture thread reads)
@@ -147,8 +150,14 @@ struct PhoneSession::Impl {
 	std::shared_ptr<rtc::DataChannel> pitchChannel, audioChannel;
 	std::string phoneNonce, hubNonce;
 	Expect expect = Expect::Auth;
-	// Audio, capture thread only
+	// Audio, capture thread only. Performous' and USDX's analyses are fed all the time, so that switching needs no new
+	// audio first. Vocaluxe's only while the hub wants it (its resampling to 44.1 kHz costs as much as its analysis):
+	// it starts afresh when switched to, and has a first result 2048 samples (46 ms) later.
 	Analyzer analyzer;
+	usdx::PitchDetector usdxPitch;
+	vocaluxe::PitchDetector vocaluxePitch;
+	PitchFrame vocaluxeLast;       // Vocaluxe's newest result (freq, stableDb), repeated until the next
+	PitchAnalyzer running = PitchAnalyzer::Performous;  // The one emitting frames: analyzerKind, at the next frame
 	std::size_t hop;               // Samples per pitch frame (10 ms)
 	std::size_t inHop = 0;         // Samples fed since the last frame
 	std::deque<PitchFrame> recent;
@@ -161,7 +170,8 @@ struct PhoneSession::Impl {
 	std::uint32_t audioSeq = 0;
 	std::uint8_t opusBuf[kMaxOpusPacket];
 
-	explicit Impl(PhoneOptions o): opt(std::move(o)), analyzer(opt.sampleRate, "netmike"),
+	explicit Impl(PhoneOptions o): opt(std::move(o)), analyzer(opt.sampleRate, "netmike"), usdxPitch(opt.sampleRate),
+	  vocaluxePitch(opt.sampleRate),
 	  hop(static_cast<std::size_t>(std::lround(opt.sampleRate / 100.0))) {
 		muted = opt.muted;
 		st.muted = opt.muted;
@@ -196,7 +206,7 @@ struct PhoneSession::Impl {
 	}
 
 	std::string stateMessage() const {
-		return json{{"t", "state"}, {"mode", toString(mode.load())}, {"muted", muted.load()}}.dump();
+		return json{{"t", "state"}, {"mode", toString(mode.load())}, {"muted", muted.load()}, {"analyzer", toString(analyzerKind.load())}}.dump();
 	}
 	/// What is being sent, for the log
 	std::string sendingText() const {
@@ -352,6 +362,19 @@ struct PhoneSession::Impl {
 					}
 					if (auto chan = w.lock()) chan->send(stateMessage());  // Confirms even an unchanged mode
 					if (old != *asked) log(std::string("Performous asked for ") + toString(*asked) + ": " + sendingText());
+				} else if (type == "analyzer") {
+					auto asked = parsePitchAnalyzer(getString(j, "name").value_or(""));
+					if (!asked) {
+						log("The hub asked for an unknown pitch analysis \"" + getString(j, "name").value_or("") + "\"; keeping " + toString(analyzerKind.load()));
+					} else {
+						PitchAnalyzer old = analyzerKind.exchange(*asked);
+						{
+							std::lock_guard<std::mutex> l(statusMutex);
+							st.analyzer = *asked;
+						}
+						if (old != *asked) log(std::string("The hub asked for pitch analysis ") + toString(*asked));
+					}
+					if (auto chan = w.lock()) chan->send(stateMessage());  // Says which one runs, asked for or not
 				}
 			});
 		}
@@ -367,7 +390,8 @@ struct PhoneSession::Impl {
 		std::string label = dc->label();
 		if (label == kControlLabel) {
 			control = dc;
-			std::string hello = json{{"t", "hello"}, {"name", opt.name}, {"colour", opt.colour}, {"analyzer", "performous-analyzer"}}.dump();
+			std::string hello = json{{"t", "hello"}, {"name", opt.name}, {"colour", opt.colour}, {"analyzer", toString(analyzerKind.load())},
+			  {"analyzers", {toString(PitchAnalyzer::Performous), toString(PitchAnalyzer::Usdx), toString(PitchAnalyzer::Vocaluxe)}}}.dump();
 			std::weak_ptr<rtc::DataChannel> w = dc;
 			// The state goes on the worker after hello, so a later setMuted() cannot be overtaken by it
 			auto greet = [this, w, hello] {
@@ -417,6 +441,7 @@ struct PhoneSession::Impl {
 		if (pitch) { pitch->resetCallbacks(); pitch->close(); }
 		if (audio) { audio->resetCallbacks(); audio->close(); }
 		mode = SendMode::Pitch;  // The next hub starts in pitch mode too
+		analyzerKind = PitchAnalyzer::Performous;  // and with Performous' analysis, until it asks for another
 		if (control) { control->resetCallbacks(); control->close(); control.reset(); }
 		if (pc) { pc->resetCallbacks(); pc->close(); pc.reset(); }
 		if (ws) { ws->resetCallbacks(); ws->close(); ws.reset(); }
@@ -427,6 +452,7 @@ struct PhoneSession::Impl {
 		st.slot = 0;
 		st.colour.clear();
 		st.mode = SendMode::Pitch;
+		st.analyzer = PitchAnalyzer::Performous;
 		st.error = isError ? why : "";
 	}
 
@@ -489,23 +515,53 @@ struct PhoneSession::Impl {
 
 	void feedPitch(float const* samples, std::size_t count, std::int64_t lastSampleUs) {
 		double const usPerSample = 1e6 / opt.sampleRate;
-		auto const windowCentreUs = static_cast<std::int64_t>(FFT_N / 2 * usPerSample);
 		std::size_t i = 0;
 		while (i < count) {
 			// Never more than one hop per call into the analyzer: its input buffer only holds 2 * FFT_N samples
 			std::size_t n = std::min(count - i, hop - inHop);
 			analyzer.input(samples + i, samples + i + n);
+			usdxPitch.input(samples + i, n);
+			if (analyzerKind.load() == PitchAnalyzer::Vocaluxe) vocaluxePitch.input(samples + i, n);
 			i += n;
 			inHop += n;
 			if (inHop < hop) break;
 			inHop = 0;
-			analyzer.process();
-			Tone const* tone = analyzer.findTone();
+			analyzer.process();  // Always: it also measures the level the app shows
+			PitchAnalyzer const wanted = analyzerKind.load();
+			if (wanted != running) {
+				running = wanted;
+				recent.clear();  // No frame of the other analysis is repeated after the switch
+				if (running == PitchAnalyzer::Vocaluxe) {
+					vocaluxePitch.reset();  // Nothing from an earlier time it ran (this hop's samples too: 10 ms)
+					vocaluxeLast = PitchFrame{};
+				}
+			}
 			PitchFrame f;
-			// The centre of the newest analysis window, which ends at the last sample consumed so far
-			f.captureUs = lastSampleUs - static_cast<std::int64_t>(static_cast<double>(count - i) * usPerSample) - windowCentreUs;
-			f.freq = tone ? static_cast<float>(tone->freq) : 0.0f;
-			f.stableDb = tone && std::isfinite(tone->stabledb) ? static_cast<float>(tone->stabledb) : -200.0f;
+			double delaySamples;  // Input samples from what the frame describes to the last sample consumed so far
+			if (running == PitchAnalyzer::Usdx) {
+				// The centre of the newest window, which ends at the last sample consumed
+				delaySamples = static_cast<double>(usdx::PitchDetector::kBufferSize) * usdxPitch.decimation() / 2.0;
+				double const floor = std::pow(10.0, kUsdxFloorDb / 20.0);
+				usdx::PitchDetector::Result const r = usdxPitch.analyze(floor);
+				f.freq = r.toneAbs >= 0 ? static_cast<float>(usdx::PitchDetector::toneFrequency(r.toneAbs)) : 0.0f;
+				f.stableDb = r.maxVolume > 0.0 ? static_cast<float>(std::max(20.0 * std::log10(r.maxVolume), -200.0)) : -200.0f;
+			} else if (running == PitchAnalyzer::Vocaluxe) {
+				delaySamples = vocaluxePitch.latencySamples();
+				// A result once a window is complete (every 1024 samples at 44.1 kHz); the frames between repeat it
+				if (auto const r = vocaluxePitch.analyze()) {
+					vocaluxeLast.freq = r->toneAbs >= 0 ? static_cast<float>(vocaluxe::PitchDetector::toneFrequency(r->toneAbs)) : 0.0f;
+					vocaluxeLast.stableDb = r->maxVolume > 0.0f ? static_cast<float>(std::max(20.0 * std::log10(r->maxVolume), -200.0)) : -200.0f;
+				}
+				f.freq = vocaluxeLast.freq;
+				f.stableDb = vocaluxeLast.stableDb;
+			} else {
+				delaySamples = static_cast<double>(FFT_N) / 2.0;  // The centre of the newest window, as above
+				Tone const* tone = analyzer.findTone();
+				f.freq = tone ? static_cast<float>(tone->freq) : 0.0f;
+				f.stableDb = tone && std::isfinite(tone->stabledb) ? static_cast<float>(tone->stabledb) : -200.0f;
+			}
+			// count - i: the samples of this call not consumed yet, newer than the last one consumed
+			f.captureUs = lastSampleUs - static_cast<std::int64_t>((static_cast<double>(count - i) + delaySamples) * usPerSample);
 			emit(f);
 		}
 	}

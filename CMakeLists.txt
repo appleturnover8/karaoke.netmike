@@ -27,7 +27,7 @@ option(NETMIKE_BUILD_TESTHUB "Build testhub, the console test hub (needs ncurses
 option(NETMIKE_BUILD_EXAMPLES "Build the example hub (examples/)" ${PROJECT_IS_TOP_LEVEL})
 # The phone side's libraries are only linked by the phone app, which builds them itself; building them here too
 # checks that they compile.
-option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone, performous_analyzer)" ${PROJECT_IS_TOP_LEVEL})
+option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone and its pitch analyses)" ${PROJECT_IS_TOP_LEVEL})
 set(NETMIKE_BUILD_HUB ON)
 
 include(cmake/NetMikeDeps.cmake)

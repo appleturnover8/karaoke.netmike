@@ -298,6 +298,13 @@ namespace {
 			pitch = slot.last->freq > 0.0f
 			  ? noteName(slot.last->freq) + "  " + fmt("%.1f Hz", slot.last->freq) + "  " + fmt("%.1f dB", slot.last->stableDb)
 			  : "no tone";
+			if (slot.analyzer) {
+				switch (*slot.analyzer) {
+				  case PitchAnalyzer::Performous: pitch += "  (Performous)"; break;
+				  case PitchAnalyzer::Usdx: pitch += "  (USDX)"; break;
+				  case PitchAnalyzer::Vocaluxe: pitch += "  (Vocaluxe)"; break;
+				}
+			}
 		}
 		if (x < w - 10) {
 			put(y + 2, x, audioMode ? "Audio: " : "Pitch: ", w - x - 2);

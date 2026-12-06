@@ -138,6 +138,7 @@ struct Hub::Impl {
 		std::int64_t lastStatsUs = 0;
 		// What the phone says it sends
 		std::optional<SendMode> phoneMode;
+		std::optional<PitchAnalyzer> phoneAnalyzer;
 		bool muted = false;
 		// Audio
 		std::unique_ptr<OpusDecoder, OpusDecoderDeleter> decoder;
@@ -617,11 +618,21 @@ struct Hub::Impl {
 			}
 			log("Slot " + std::to_string(c.slot + 1) + ": hello from \"" + name + "\", colour " + c.colour
 			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for \"" + wanted + "\")" : "") + ", analyzer " + getString(j, "analyzer").value_or("?"));
+			c.phoneAnalyzer = parsePitchAnalyzer(getString(j, "analyzer").value_or("")).value_or(PitchAnalyzer::Performous);
+			// Which analyses it can run: older phones do not say, and run Performous' only
+			bool canRun = opt.analyzer == PitchAnalyzer::Performous;
+			if (auto list = j.find("analyzers"); list != j.end() && list->is_array()) {
+				for (auto const& a: *list) if (a.is_string() && parsePitchAnalyzer(a.get<std::string>()) == opt.analyzer) canRun = true;
+			}
 			try {
 				if (c.control) c.control->send(json{{"t", "welcome"}, {"slot", c.slot + 1}, {"colour", c.colour}}.dump());
+				if (c.control && canRun && c.phoneAnalyzer != opt.analyzer) c.control->send(json{{"t", "analyzer"}, {"name", toString(opt.analyzer)}}.dump());
 			} catch (std::exception const& e) {
 				return fail(c, std::string("welcome failed: ") + e.what(), kRetryUs);
 			}
+			if (!canRun)
+				log("Slot " + std::to_string(c.slot + 1) + ": this phone cannot run " + toString(opt.analyzer) + " (an older app?); it sends "
+				  + toString(*c.phoneAnalyzer) + "'s pitch");
 		} else if (type == "pong") {
 			auto pid = getInt(j, "id");
 			auto t2 = getInt(j, "t2");
@@ -638,6 +649,10 @@ struct Hub::Impl {
 			c.rttUs = best->first;
 			c.offsetUs = best->second;
 		} else if (type == "state") {
+			if (auto a = parsePitchAnalyzer(getString(j, "analyzer").value_or("")); a && a != c.phoneAnalyzer) {
+				c.phoneAnalyzer = a;
+				log("Slot " + std::to_string(c.slot + 1) + ": phone runs pitch analysis " + toString(*a));
+			}
 			auto m = parseSendMode(getString(j, "mode").value_or(""));
 			auto mu = j.find("muted");
 			if (!m || mu == j.end() || !mu->is_boolean()) return;
@@ -902,6 +917,7 @@ struct Hub::Impl {
 			s.history.assign(c.history.begin(), c.history.end());
 			if (!c.history.empty()) s.last = c.history.back();
 			s.sending = c.phoneMode;
+			s.analyzer = c.phoneAnalyzer;
 			s.muted = c.muted;
 			s.audioPackets = c.audioPackets;
 			s.audioLost = c.audioLost;

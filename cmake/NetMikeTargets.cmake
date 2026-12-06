@@ -5,11 +5,16 @@
 #
 #   performous_analyzer  Performous' own pitch analysis (analyzer/, copied from Performous' game/analyzer.cc and
 #                        game/tone.cc), the same code the game uses for microphones. Header: analyzer.hh.
+#   usdx_pitch           UltraStar Deluxe's pitch detection (usdx/), ported from USDX's URecord.pas, for phones a
+#                        USDX hub asks for it. Header: usdx_pitch.hh.
+#   vocaluxe_pitch       Vocaluxe's pitch detection (vocaluxe/): Vocaluxe's own PtAKF, unchanged, and what Vocaluxe
+#                        does around it, for phones a Vocaluxe hub asks for it. Header: vocaluxe_pitch.hh.
 #   netmike_common       Wire protocol and mDNS discovery.
 #   netmike_phone        The phone side of a connection (PhoneSession): analysis, Opus encoding and networking.
 #   netmike_hub          The game's side (Hub): slots, discovery, connecting out, receiving pitch. Header: hub.hh.
 # Each is also available as netmike::common, netmike::phone and netmike::hub.
-# NETMIKE_BUILD_PHONE=OFF leaves out performous_analyzer and netmike_phone (a game, which is only a hub);
+# NETMIKE_BUILD_PHONE=OFF leaves out performous_analyzer, usdx_pitch, vocaluxe_pitch and netmike_phone (a game, which
+# is only a hub);
 # NETMIKE_BUILD_HUB=OFF leaves out netmike_hub (the phone app).
 include_guard(GLOBAL)
 if(NOT DEFINED NETMIKE_BUILD_PHONE)
@@ -40,6 +45,27 @@ target_include_directories(performous_analyzer SYSTEM PUBLIC "${NETMIKE_DIR}/ana
 target_compile_features(performous_analyzer PUBLIC cxx_std_17)
 set_target_properties(performous_analyzer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(performous::analyzer ALIAS performous_analyzer)
+
+add_library(usdx_pitch STATIC "${NETMIKE_DIR}/usdx/usdx_pitch.cc")
+target_include_directories(usdx_pitch PUBLIC "${NETMIKE_DIR}/usdx")
+target_compile_features(usdx_pitch PUBLIC cxx_std_17)
+set_target_properties(usdx_pitch PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(usdx::pitch ALIAS usdx_pitch)
+
+# Vocaluxe's code (vocaluxe/PitchTracker), as Vocaluxe has it, without Net Mike's warning flags: SYSTEM, a library
+# of its own, and none of its warnings
+add_library(vocaluxe_ptakf STATIC "${NETMIKE_DIR}/vocaluxe/PitchTracker/ptAKF.cpp"
+	"${NETMIKE_DIR}/vocaluxe/PitchTracker/FFT/FFT.cpp" "${NETMIKE_DIR}/vocaluxe/PitchTracker/FFT/RealFFTf.cpp")
+target_include_directories(vocaluxe_ptakf SYSTEM PUBLIC "${NETMIKE_DIR}/vocaluxe/PitchTracker")
+target_compile_options(vocaluxe_ptakf PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+target_compile_features(vocaluxe_ptakf PUBLIC cxx_std_17)
+set_target_properties(vocaluxe_ptakf PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(vocaluxe_pitch STATIC "${NETMIKE_DIR}/vocaluxe/vocaluxe_pitch.cc")
+target_include_directories(vocaluxe_pitch PUBLIC "${NETMIKE_DIR}/vocaluxe")
+target_link_libraries(vocaluxe_pitch PRIVATE vocaluxe_ptakf)
+target_compile_features(vocaluxe_pitch PUBLIC cxx_std_17)
+set_target_properties(vocaluxe_pitch PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(vocaluxe::pitch ALIAS vocaluxe_pitch)
 endif()
 
 # mDNS goes through the OS's own service, which already has a firewall allowance: Avahi on Linux; on Windows the
@@ -72,10 +98,10 @@ endif()
 set(_netmike_own_targets netmike_common)
 if(NETMIKE_BUILD_PHONE)
 	add_library(netmike_phone STATIC "${NETMIKE_DIR}/common/phone_session.cc")
-	target_link_libraries(netmike_phone PUBLIC netmike_common performous_analyzer PRIVATE netmike::opus)
+	target_link_libraries(netmike_phone PUBLIC netmike_common performous_analyzer PRIVATE usdx_pitch vocaluxe_pitch netmike::opus)
 	set_target_properties(netmike_phone PROPERTIES POSITION_INDEPENDENT_CODE ON)
 	add_library(netmike::phone ALIAS netmike_phone)
-	list(APPEND _netmike_own_targets netmike_phone)
+	list(APPEND _netmike_own_targets netmike_phone usdx_pitch vocaluxe_pitch)
 endif()
 if(NETMIKE_BUILD_HUB)
 	# network_scan.cc: the fallback when mDNS finds no phone (a last resort; see the comment at its top)

@@ -108,6 +108,22 @@ std::optional<SendMode> parseSendMode(std::string_view text) {
 	return std::nullopt;
 }
 
+char const* toString(PitchAnalyzer analyzer) {
+	switch (analyzer) {
+	  case PitchAnalyzer::Performous: return "performous-analyzer";
+	  case PitchAnalyzer::Usdx: return "usdx-analyzer";
+	  case PitchAnalyzer::Vocaluxe: return "vocaluxe-analyzer";
+	}
+	return "?";
+}
+
+std::optional<PitchAnalyzer> parsePitchAnalyzer(std::string_view text) {
+	if (text == "performous-analyzer") return PitchAnalyzer::Performous;
+	if (text == "usdx-analyzer") return PitchAnalyzer::Usdx;
+	if (text == "vocaluxe-analyzer") return PitchAnalyzer::Vocaluxe;
+	return std::nullopt;
+}
+
 std::optional<std::uint32_t> parseColour(std::string_view text) {
 	if (text.size() != 7 || text[0] != '#') return std::nullopt;
 	std::uint32_t rgb = 0;

@@ -3,8 +3,8 @@
 #pragma once
 
 // The phone side of Net Mike: listens for one hub at a time, authenticates it, answers its WebRTC offer, and streams
-// what the hub asks for from the audio it is fed: pitch frames from Performous' own Analyzer (for singing), or the
-// audio itself as Opus (for chatting). Muted, it sends nothing. Used by the phone app (through JNI).
+// what the hub asks for from the audio it is fed: pitch frames (for singing) from the pitch analysis the hub asks for,
+// Performous' own Analyzer or UltraStar Deluxe's (see PitchAnalyzer), or the audio itself as Opus (for chatting). Muted, it sends nothing. Used by the phone app (through JNI).
 //
 // Threading: feed() is called from the audio capture thread. Network events run on an internal worker thread.
 // status(), drainLog() and setMuted() may be called from any thread.
@@ -39,6 +39,7 @@ struct PhoneStatus {
 	std::string colour;      ///< Colour the hub assigned, as "#rrggbb"
 	std::string error;       ///< Why the last session ended, if it failed
 	SendMode mode = SendMode::Pitch;  ///< What the hub asked for (pitch until it asks otherwise)
+	PitchAnalyzer analyzer = PitchAnalyzer::Performous;  ///< The pitch analysis the hub asked for
 	bool muted = false;      ///< True: sending nothing, whatever the mode
 	float freq = 0.0f;       ///< Latest detected pitch, Hz (0 = none)
 	float stableDb = -200.0f;

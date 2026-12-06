@@ -35,6 +35,8 @@ namespace {
 		  "  --no-piano          Start with the piano off (Audio > Piano on/off): pitch data is not played as notes\n"
 		  "  --peer HOST[:PORT]  Also connect to this Net Mike; numeric local address (repeatable)\n"
 		  "  --no-mdns           Do not look for Net Mikes with mDNS\n"
+		  "  --analyzer NAME     Pitch analysis to ask phones for: performous (default), usdx (UltraStar Deluxe's)\n"
+		  "                      or vocaluxe\n"
 		  "  --no-scan           Never scan the network for Net Mikes by itself (the fallback when mDNS finds none;\n"
 		  "                      Microphones > Scan network now still does)\n"
 		  "  --log FILE          Log file (default testhub.log)\n"
@@ -95,6 +97,12 @@ int main(int argc, char** argv) {
 		}
 		else if (arg == "--no-mdns") opt.mdns = false;
 		else if (arg == "--no-scan") opt.scanFallback = false;
+		else if (arg == "--analyzer") {
+			std::string v = value();
+			auto a = netmike::parsePitchAnalyzer(v.find('-') == std::string::npos ? v + "-analyzer" : v);
+			if (!a) { std::cerr << "--analyzer must be performous, usdx or vocaluxe\n"; return 2; }
+			opt.analyzer = *a;
+		}
 		else if (arg == "--log") logPath = value();
 		else if (arg == "--verbose") verbose = true;
 		else if (arg == "-h" || arg == "--help") { usage(argv[0]); return 0; }

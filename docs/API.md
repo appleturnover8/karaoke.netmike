@@ -137,7 +137,7 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 | `NETMIKE_TLS` | `OpenSSL` (`MbedTLS` on Android) | The crypto library |
 | `NETMIKE_BUILD_TESTHUB` | ON on its own, OFF as a subproject | Build `testhub` (needs ncursesw, PortAudio and qrcodegen) |
 | `NETMIKE_BUILD_EXAMPLES` | ON on its own, OFF as a subproject | Build `minimal_hub` |
-| `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone`, `performous_analyzer`) |
+| `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone` and its pitch analyses: `performous_analyzer`, `usdx_pitch`, `vocaluxe_pitch`) |
 
 ### Built on its own
 
@@ -260,6 +260,17 @@ if (fresh && p->freq > 0.0f) {
   (silence, noise, or a sound with no clear pitch).
 - **`stableDb`** is the analyser's level of that tone, in dB (0 is full scale, so values are negative; -200 means
   nothing). Use it like the level of a wired microphone: Performous feeds both into the same scoring.
+- **Which analysis** made them is the game's choice, `HubOptions::analyzer` (6.2): Performous' (the default),
+  UltraStar Deluxe's or Vocaluxe's. With USDX's, `freq` is always exactly the frequency of a semitone from C2 to C6 (USDX's
+  `ToneAbs`: `round(12 * log2(freq / 440)) + 33`), and `stableDb` is the loudest sample of USDX's 4096-sample window
+  in dBFS (`20 * log10(MaxVolume)`). Apply USDX's threshold and microphone boost to that level as USDX does:
+  `MaxVolume * boost >= threshold`, else no tone. The phone itself reports no tone only below -50 dBFS, under USDX's
+  lowest threshold even at its strongest boost.
+  With Vocaluxe's, `freq` is always exactly the frequency of a semitone from C2 to G#6 (Vocaluxe's `ToneAbs`:
+  `round(12 * log2(freq / 65.4064))`; its scoring uses `ToneAbs % 12`). It is what Vocaluxe's `AnalyzeBuffer` would
+  give: the median of the newest three analyses, a new one every 1024 samples at 44.1 kHz (23 ms), which the frames
+  in between repeat. Vocaluxe's threshold is already applied (0.02 of full scale, -34 dBFS, which Vocaluxe never
+  changes): no tone means none. `stableDb` is the newest window's `MaxVolume` in dBFS.
 - **`hubUs`** is when the sound was sung, on the hub's `nowUs()` clock (the steady clock, in microseconds), worked
   out from the phone's capture time and the clock offset measured with pings (see [8.10](#810-clocks-and-latency)).
   The difference `nowUs() - hubUs` is how old the frame is. It adds up half the analyser's window (about 11 ms),
@@ -388,6 +399,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `std::string pairingCode` | | The pairing code, normalised (26 characters, as `generatePairingCode()` or `normalisePairingCode()` return it). Required. |
 | `std::vector<std::pair<std::string, std::uint16_t>> manualPeers` | empty | Phones to connect to besides those mDNS finds: numeric local addresses and ports. For testing. |
 | `bool mdns` | `true` | Look for phones with mDNS |
+| `PitchAnalyzer analyzer` | `Performous` | The pitch analysis phones are asked to run: `PitchAnalyzer::Performous`, `PitchAnalyzer::Usdx` (UltraStar Deluxe's) or `PitchAnalyzer::Vocaluxe`. The game's own, so a phone scores as its wired microphones do. A phone that cannot run it (an older app) goes on with Performous'; `SlotView::analyzer` says which each phone runs. See [8.8](#88-control-channel). |
 | `bool scanFallback` | `true` | Whether the hub may scan the local network for phones by itself while mDNS has found none and a slot is free: a last resort ([8.2.1](#821-fallback-scanning-the-network)). `scanNow()` works either way. |
 | `std::size_t initialSlots` | `0` | Slots at start. 0 accepts no phones. |
 | `std::vector<std::uint32_t> reservedColours` | empty | Colours (`0xRRGGBB`) other microphones show; phones are kept apart from them |
@@ -400,7 +412,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 |---|---|
 | `std::int64_t hubUs` | When the sound was sung, on the hub's `nowUs()` clock. Before the first ping's reply (the first 0.5 s of a connection or so), when the frame arrived. |
 | `float freq` | Hz, 20 to 5000; 0 = no tone |
-| `float stableDb` | The analyser's level of the tone, dB; -200 = nothing |
+| `float stableDb` | The analyser's level of the tone, dB; -200 = nothing. With USDX's or Vocaluxe's analysis: the window's peak, dBFS |
 
 ### 6.4 `HubView` and `SlotView`
 
@@ -429,6 +441,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `last`, `history` | The newest pitch frame, and the frames of the last 12 s (oldest first) |
 | `requested` | What the slot asks its phone to send |
 | `sending` | What the phone says it is sending; empty until it has said |
+| `analyzer` | The pitch analysis the phone says it runs (`PitchAnalyzer`); empty until it has said hello |
 | `muted` | The phone is muted |
 | `audioPackets`, `audioLost` | Audio packets received and missing |
 | `audioDb` | Level of the received audio, while some arrives |
@@ -578,7 +591,7 @@ sequenceDiagram
     Note over P: gathers candidates
     P->>H: {"t":"answer","sdp":A,"mac":MAC("answer",Np,Nh,A)}
     H-->P: ICE + DTLS + SCTP; data channels open; both close the WebSocket
-    P->>H: control: {"t":"hello","name":...,"colour":"#rrggbb","analyzer":...}
+    P->>H: control: {"t":"hello","name":...,"colour":"#rrggbb","analyzer":...,"analyzers":[...]}
     P->>H: control: {"t":"state","mode":"pitch","muted":false}
     H->>P: control: {"t":"welcome","slot":1,"colour":"#rrggbb"}
     loop every 500 ms
@@ -745,12 +758,13 @@ JSON text messages. Receivers ignore types they do not know.
 
 | Direction | Message | Meaning |
 |---|---|---|
-| phone to hub | `{"t":"hello","name":N,"colour":C,"analyzer":A}` | Sent when `control` opens. `N`: the player name. `C`: the colour the player chose, `"#rrggbb"` (sRGB). `A`: the pitch analysis, `"performous-analyzer"` (for logs). |
+| phone to hub | `{"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A,...]}` | Sent when `control` opens. `N`: the player name. `C`: the colour the player chose, `"#rrggbb"` (sRGB). `A`: the pitch analysis it runs now, always `"performous-analyzer"` at first. `"analyzers"`: every analysis it can run, `"performous-analyzer"`, `"usdx-analyzer"` and `"vocaluxe-analyzer"`; older phones leave it out and run Performous' only. |
 | hub to phone | `{"t":"welcome","slot":I,"colour":C}` | The reply to hello. `I`: the slot, from 1. `C`: the colour the game shows for this player, `"#rrggbb"`: the one asked for, or the nearest that is distinct enough ([8.13](#813-colours)). |
 | hub to phone | `{"t":"ping","id":I,"t1":T}` | At least once a second (the reference hub: every 500 ms). `I`: an integer, increasing. `T`: the hub's clock, µs. |
 | phone to hub | `{"t":"pong","id":I,"t1":T,"t2":U}` | The reply, sent at once. `I` and `T` copied from the ping; `U`: the phone's clock when it replied, µs. |
 | hub to phone | `{"t":"mode","mode":"pitch"\|"audio"}` | What to send while not muted |
-| phone to hub | `{"t":"state","mode":"pitch"\|"audio","muted":B}` | What the phone is doing: sent right after hello, in reply to every `mode` (even one that changes nothing), and whenever the user mutes or unmutes |
+| hub to phone | `{"t":"analyzer","name":A}` | Which pitch analysis to run, one the phone listed in hello: `"performous-analyzer"`, `"usdx-analyzer"` or `"vocaluxe-analyzer"`. Every connection starts with Performous'; the reference hub sends this after welcome only when the game wants another. The phone switches at its next frame. |
+| phone to hub | `{"t":"state","mode":"pitch"\|"audio","muted":B,"analyzer":A}` | What the phone is doing: sent right after hello, in reply to every `mode` and `analyzer` (even one that changes nothing, or that it does not know), and whenever the user mutes or unmutes. `A`: the pitch analysis it runs; older phones leave it out (Performous'). |
 
 The hub should sanitise the name ([8.14](#814-names)) and give one to a phone that sends none (the reference hub:
 `"Player N"`). A colour that is not `#rrggbb` counts as blue (`#0000ff`).
@@ -774,9 +788,9 @@ Each frame:
 
 | Offset | Size | Type | Field |
 |---|---|---|---|
-| 0 | 8 | i64 | `captureUs`: when the sound was captured, on the phone's clock (µs): the centre of the analysis window |
+| 0 | 8 | i64 | `captureUs`: when the sound was captured, on the phone's clock (µs): the centre of the analysis window (Performous': 2048 samples; USDX's: 4096; Vocaluxe's: the middle of the three windows of its median, 2048 samples at 44.1 kHz each, 1024 apart) |
 | 8 | 4 | f32 (IEEE 754) | `freq`: Hz; 0 = no tone |
-| 12 | 4 | f32 | `stableDb`: the analyser's stable level, dB |
+| 12 | 4 | f32 | `stableDb`: the analyser's stable level, dB (USDX's and Vocaluxe's analyses: the window's peak, dBFS) |
 
 The packet is `8 + 16 × n` bytes exactly. Frame `i` has sequence number `first + i` (wrapping at 2^32).
 

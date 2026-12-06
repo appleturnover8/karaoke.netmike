@@ -68,6 +68,10 @@ for port 47300, again after 30 s, 1 minute and every 2 minutes while that lasts.
 software does: every run is logged with why, where and what it found (see `../hub/network_scan.hh` and the top-level
 README's "Finding phones"). `--no-scan` turns it off; Microphones > Scan network now runs one at once, either way.
 
+Pitch analysis: phones run Performous' by default; `--analyzer usdx` asks them for UltraStar Deluxe's instead (exact
+semitones, C2 to C6), and `--analyzer vocaluxe` for Vocaluxe's (exact semitones, C2 to G#6, a new one every 23 ms).
+Each box shows which one its phone runs, after the pitch: (Performous), (USDX) or (Vocaluxe).
+
 Without mDNS or the scan: `testhub --no-mdns --no-scan --peer 192.168.1.20:47300`.
 `testhub --code <code>` reuses a code across runs.
 

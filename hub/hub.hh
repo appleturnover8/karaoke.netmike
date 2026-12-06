@@ -53,6 +53,7 @@ struct SlotView {
 	std::vector<PitchPoint> history;  ///< Oldest first, the last ~10 s
 	SendMode requested = SendMode::Pitch;  ///< What this slot asks its phone to send
 	std::optional<SendMode> sending;       ///< What the phone says it is sending (nullopt: not told yet)
+	std::optional<PitchAnalyzer> analyzer; ///< The pitch analysis the phone says it runs (nullopt: not told yet)
 	bool muted = false;                    ///< The phone is muted: sending nothing
 	std::uint64_t audioPackets = 0, audioLost = 0;
 	std::optional<double> audioDb;         ///< Level of the received audio, while some arrives
@@ -79,6 +80,10 @@ struct HubOptions {
 	/// as it would to a phone mDNS found, and drops (for 10 minutes) anything that does not answer as a Net Mike.
 	/// false: never scan by itself; Hub::scanNow() still does.
 	bool scanFallback = true;
+	/// The pitch analysis phones are asked to run (see PitchAnalyzer in protocol.hh): the game's own, so a phone
+	/// scores as its wired microphones do. Performous (the default), Usdx (UltraStar Deluxe) or Vocaluxe. A phone
+	/// that cannot run it (an older app) goes on with Performous'; SlotView::analyzer says which one each phone runs.
+	PitchAnalyzer analyzer = PitchAnalyzer::Performous;
 	std::size_t initialSlots = 0;  ///< 0 = not accepting Net Mikes, the default
 	/// Colours (0xRRGGBB) that other microphones already show. A phone that asks for a colour too like one of these,
 	/// or like another phone's, is given the nearest colour that is not (see distinctColour).

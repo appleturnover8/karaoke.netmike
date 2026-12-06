@@ -21,7 +21,10 @@
 //
 // Data channels, both created by the hub:
 //   "control" reliable, ordered, JSON:
-//     phone -> hub {"t":"hello","name":N,"colour":C,"analyzer":A}   C: "#rrggbb", sRGB
+//     phone -> hub {"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A...]}   C: "#rrggbb", sRGB
+//                                                         A: the pitch analysis it runs now (always
+//                                                         "performous-analyzer" at first); "analyzers": every one it
+//                                                         can run (missing from older phones: Performous' only)
 //     hub -> phone {"t":"welcome","slot":I,"colour":C}       C: "#rrggbb", the colour Performous shows; another
 //                                                         one if the request was too close to another microphone's
 //     hub -> phone {"t":"ping","id":I,"t1":hubUs}           At least once a second: a phone that hears no ping for
@@ -30,9 +33,12 @@
 //     phone -> hub {"t":"pong","id":I,"t1":hubUs,"t2":phoneUs}
 //     hub -> phone {"t":"mode","mode":"pitch"|"audio"}  What to send: pitch (singing) or audio (chatting). Every
 //                                                         connection starts in pitch mode.
-//     phone -> hub {"t":"state","mode":M,"muted":B}     Right after hello, and whenever either changes. A muted
-//                                                         phone sends neither pitch nor audio; only the phone's own
-//                                                         user can mute or unmute it.
+//     hub -> phone {"t":"analyzer","name":A}            Which pitch analysis to run (see PitchAnalyzer), one the
+//                                                         phone listed. Every connection starts with Performous'.
+//     phone -> hub {"t":"state","mode":M,"muted":B,"analyzer":A}   Right after hello, and whenever any changes. A
+//                                                         muted phone sends neither pitch nor audio; only the phone's
+//                                                         own user can mute or unmute it. "analyzer": missing from
+//                                                         older phones (Performous').
 //   "pitch" unordered, no retransmits, binary packets (see encodePitchPacket). Each packet repeats the most
 //     recent frames, so a lost packet costs nothing as long as a later one arrives.
 //   "audio" unordered, no retransmits, binary packets (see encodeAudioPacket): 20 ms of Opus, 48 kHz mono, each.
@@ -66,6 +72,26 @@ constexpr std::int64_t kHubSilenceLimitUs = 3'000'000;
 enum class SendMode { Pitch, Audio };
 char const* toString(SendMode mode);  ///< "pitch" / "audio", as on the wire
 std::optional<SendMode> parseSendMode(std::string_view text);
+
+/// The pitch analysis a phone runs, which the hub chooses, so that a phone scores as the game's wired microphones do.
+/// What a pitch frame (PitchFrame) holds depends on it:
+///   Performous: Performous' Analyzer. freq: the tone's frequency, any value; stableDb: its stable level, dB.
+///   Usdx:       UltraStar Deluxe's (usdx/usdx_pitch.hh). freq: exactly the frequency of the semitone found
+///               (440 Hz * 2^(n/12)), C2 to C6; stableDb: the loudest sample of the 4096-sample window, dBFS
+///               (20 log10). The phone reports no tone only below kUsdxFloorDb; USDX's own threshold (5% to 60%)
+///               and microphone boost are the game's to apply, to that level.
+///   Vocaluxe:   Vocaluxe's (vocaluxe/vocaluxe_pitch.hh). freq: exactly the frequency of the semitone found
+///               (65.4064 Hz * 1.05946309436^n, n = ToneAbs), C2 to G#6: the median of the newest three 2048-sample
+///               windows at 44.1 kHz, as Vocaluxe reads it each beat; it changes every 1024 samples (23 ms) and the
+///               frames in between repeat it. stableDb: the newest window's loudest sample in its newer half, dBFS
+///               (20 log10). No tone below Vocaluxe's own threshold, 0.02 (-34 dBFS), which the game never changes.
+enum class PitchAnalyzer { Performous, Usdx, Vocaluxe };
+/// "performous-analyzer" / "usdx-analyzer" / "vocaluxe-analyzer", as on the wire
+char const* toString(PitchAnalyzer analyzer);
+std::optional<PitchAnalyzer> parsePitchAnalyzer(std::string_view text);
+/// Below this level (-50 dBFS) the USDX analysis reports no tone: under USDX's lowest threshold (5%, -26 dBFS) even
+/// with its strongest microphone boost (+18 dB).
+constexpr float kUsdxFloorDb = -50.0f;
 
 /// A colour as on the wire, "#rrggbb" (either case), as 0xRRGGBB; nullopt for anything else.
 std::optional<std::uint32_t> parseColour(std::string_view text);
@@ -115,7 +141,7 @@ std::string hostOf(std::string const& address);
 struct PitchFrame {
 	std::int64_t captureUs = 0;  ///< Phone clock: centre of the analysis window that produced this frame
 	float freq = 0.0f;           ///< Hz, 0 = no tone detected
-	float stableDb = -200.0f;    ///< Analyzer's stable level, dB
+	float stableDb = -200.0f;    ///< Level, dB: the tone's stable level, or the peak (see PitchAnalyzer)
 };
 
 constexpr std::size_t kMaxFramesPerPacket = 32;

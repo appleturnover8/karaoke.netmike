@@ -2,7 +2,7 @@
 
 Turns a phone or tablet into a Performous microphone. The app analyses the microphone itself, with the same pitch
 analysis Performous uses (`../analyzer`, copied from Performous), and sends only the pitch to the karaoke game over the
-LAN.
+LAN. A game that asks for another analysis gets it: UltraStar Deluxe's (`../usdx`) or Vocaluxe's (`../vocaluxe`).
 
 Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying it without a phone.
 
@@ -13,7 +13,7 @@ Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying i
     scanner (CameraX preview, ZXing's decoder; `QrScanner.android.kt`).
   * `composeApp/src/desktopMain`: `javax.sound` capture, or a synthesised test voice.
   * `native/`: `libnetmike`, the JNI library: `../common/phone_session.cc` (listen, authenticate Performous, stream
-    pitch), the game's analyzer and libdatachannel. Built by CMake; see `../cmake/NetMikeDeps.cmake` for how its
+    pitch), the games' pitch analyses and libdatachannel. Built by CMake; see `../cmake/NetMikeDeps.cmake` for how its
     dependencies are found or downloaded (pinned, SHA-256 verified). Android uses Mbed TLS, the desktop OpenSSL.
   * `androidApp/`: the Android application shell, which also builds `native/` for arm64-v8a.
 

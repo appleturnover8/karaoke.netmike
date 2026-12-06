@@ -9,8 +9,10 @@ the game shows, and sings. No cables, no receivers, no extra hardware.
 
 Net Mike does not simply stream audio into the game. The app works out the pitch the singer is singing on the phone
 itself, and sends only that analysis. This offloads the processing, and handles most latency issues. The phone runs
-the same pitch analysis [Performous](https://github.com/performous/performous) uses for its wired microphones, so
-phones and wired microphones score alike.
+the same pitch analysis the game uses for its wired microphones, so phones and wired microphones score alike:
+[Performous](https://github.com/performous/performous)' (the default),
+[UltraStar Deluxe](https://github.com/UltraStar-Deluxe/USDX)'s or [Vocaluxe](https://github.com/Vocaluxe/Vocaluxe)'s,
+whichever the game asks for.
 
 Between songs the game can switch a Net Mike to audio, for chatting: the phone then sends its microphone as Opus
 instead of pitch, and the game plays it. The phone always shows what it is sending, and has a Mute button that only
@@ -28,6 +30,8 @@ documented protocol in your own language.
   resort, to looking for phones on the local network itself ([Finding phones](#finding-phones)).
 - **Pitch, not audio.** 100 pitch frames a second, each one sent four times so that a lost packet costs nothing.
   Clocks are synchronised, so the game knows when each note was sung.
+- **The game's own pitch analysis.** The phone runs the analysis the game asks for, so it scores as the game's wired
+  microphones do: Performous' (the default), UltraStar Deluxe's or Vocaluxe's.
 - **Voice between songs.** The game can ask a phone for its audio (Opus, 48 kHz), to talk through the speakers.
 - **Player names and colours.** Each singer picks a name and a colour. If the colour looks too like another
   microphone's, the game gives the nearest one that does not, and the phone shows it.
@@ -107,6 +111,8 @@ with test vectors.
 | [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines) |
 | [`phoneapp/`](phoneapp) | The phone app: Kotlin Multiplatform with Compose |
 | [`analyzer/`](analyzer) | Performous' pitch analysis, which the phone runs |
+| [`usdx/`](usdx) | UltraStar Deluxe's pitch detection, ported to C++, which the phone runs when the game asks for it |
+| [`vocaluxe/`](vocaluxe) | Vocaluxe's pitch detection, Vocaluxe's own code, which the phone runs when the game asks for it |
 | [`integrations/performous/`](integrations/performous) | How Performous uses the hub: a complete integration to copy from |
 | [`cmake/`](cmake) | Dependency lookup and pinned, SHA-256-verified downloads, and the library targets |
 | [`docs/`](docs) | [API.md](docs/API.md): adding Net Mike to a karaoke game |
@@ -168,6 +174,9 @@ Parts that come from elsewhere keep their own licences, all of which can be comb
 | Part | Licence |
 |---|---|
 | [`analyzer/`](analyzer): Performous' pitch analysis, copied from Performous | GNU GPL, version 2 or later |
+| [`usdx/`](usdx): UltraStar Deluxe's pitch detection, ported to C++ from USDX | GNU GPL, version 2 or later |
+| [`vocaluxe/PitchTracker/`](vocaluxe/PitchTracker): Vocaluxe's pitch detection, copied from Vocaluxe | GNU GPL, version 3 or later |
+| [`vocaluxe/PitchTracker/FFT/`](vocaluxe/PitchTracker/FFT): the FFT in it, from Audacity, and its `RingBuffer` (`performous/pitch.hh`), from Performous | GNU GPL, version 2 or later |
 | The symbols in the phone app (`AppIcons.kt`), from Material Design | Apache License 2.0 |
 | The Gradle wrapper (`phoneapp/gradlew`, `phoneapp/gradle/wrapper/`) | Apache License 2.0 |
 | Libraries the build finds or downloads: libdatachannel, nlohmann/json, Opus, qrcodegen, OpenSSL or Mbed TLS | MPL 2.0, MIT, BSD, MIT, Apache 2.0 |
