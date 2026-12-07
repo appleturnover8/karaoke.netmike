@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND Apache-2.0
 // SPDX-FileCopyrightText: 2026 appleturnover8
 // SPDX-FileCopyrightText: Google LLC (the Material Design symbols)
-package org.performous.netmike
+package org.karaoke.netmike
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor

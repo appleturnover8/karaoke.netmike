@@ -17,13 +17,13 @@ val netMikeVersionCode: Int = netMikeVersion.split(".").map { it.toInt() }
     .let { (x, y, z) -> x * 10000 + y * 100 + z }
 
 android {
-    namespace = "org.performous.netmike.android"
+    namespace = "org.karaoke.netmike.android"
     // androidx.compose 1.12 (pulled in by Compose Multiplatform 1.12) must be compiled against API 37
     compileSdk = 37
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "org.performous.netmike"
+        applicationId = "org.karaoke.netmike"
         minSdk = 26
         targetSdk = 35
         versionCode = netMikeVersionCode

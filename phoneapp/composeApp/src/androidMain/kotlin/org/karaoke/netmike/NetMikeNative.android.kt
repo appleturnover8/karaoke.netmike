@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 appleturnover8
-package org.performous.netmike
-
-import java.io.File
+package org.karaoke.netmike
 
 actual object NetMikeNative {
     init {
-        // Gradle's run task points netmike.native.dir at the library built by :composeApp:buildDesktopNative
-        val dir = System.getProperty("netmike.native.dir")
-        if (dir != null) System.load(File(dir, System.mapLibraryName("netmike")).absolutePath)
-        else System.loadLibrary("netmike")
+        System.loadLibrary("netmike")
     }
 
     actual external fun parsePairing(text: String): Array<String>

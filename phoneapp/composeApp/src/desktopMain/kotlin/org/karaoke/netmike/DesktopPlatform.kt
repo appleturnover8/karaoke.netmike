@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 appleturnover8
-package org.performous.netmike
+package org.karaoke.netmike
 
 import java.net.InetAddress
 import java.util.prefs.Preferences
@@ -18,7 +18,7 @@ import kotlin.math.sin
  * (Linux); elsewhere connect with testhub --peer.
  */
 class DesktopPlatform : Platform {
-    private val prefs = Preferences.userRoot().node("org/performous/netmike")
+    private val prefs = Preferences.userRoot().node("org/karaoke/netmike")
 
     override val nativeAdvertising = true
 

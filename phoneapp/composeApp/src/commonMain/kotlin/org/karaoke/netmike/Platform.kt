@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 appleturnover8
-package org.performous.netmike
+package org.karaoke.netmike
 
 /** A microphone delivering mono float samples on its own thread. */
 interface MicSource {

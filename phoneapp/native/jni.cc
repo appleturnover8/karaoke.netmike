@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 appleturnover8
-// JNI bindings for org.performous.netmike.NetMikeNative (the same class on Android and the desktop JVM).
+// JNI bindings for org.karaoke.netmike.NetMikeNative (the same class on Android and the desktop JVM).
 // A session handle is a PhoneSession*; Kotlin must stop feeding audio before calling destroy().
 
 #include "phone_session.hh"
@@ -71,20 +71,20 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
 
 /// A scanned pairing QR code (URI) or a typed pairing code: [normalised code, hub name, error]. The code is empty,
 /// and error says why, if text is neither.
-JNIEXPORT jobjectArray JNICALL Java_org_performous_netmike_NetMikeNative_parsePairing(JNIEnv* env, jobject, jstring text) {
+JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_parsePairing(JNIEnv* env, jobject, jstring text) {
 	std::string error;
 	auto info = netmike::parsePairing(toString(env, text), &error);
 	return info ? toArray(env, {info->code, info->hubName, ""}) : toArray(env, {"", "", error});
 }
 
 /// Net Mike's version, "x.y.z"
-JNIEXPORT jstring JNICALL Java_org_performous_netmike_NetMikeNative_version(JNIEnv* env, jobject) {
+JNIEXPORT jstring JNICALL Java_org_karaoke_netmike_NetMikeNative_version(JNIEnv* env, jobject) {
 	return env->NewStringUTF(netmike::version());
 }
 
 /// The colours the app offers, in order: [id, label, RRGGBB in hex, id, label, ...]. On the wire a phone sends the
 /// RGB value ("#rrggbb"), so it may ask for any colour.
-JNIEXPORT jobjectArray JNICALL Java_org_performous_netmike_NetMikeNative_colours(JNIEnv* env, jobject) {
+JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_colours(JNIEnv* env, jobject) {
 	std::vector<std::string> out;
 	for (netmike::Colour const& c: netmike::kColours) {
 		char hex[8];
@@ -95,7 +95,7 @@ JNIEXPORT jobjectArray JNICALL Java_org_performous_netmike_NetMikeNative_colours
 }
 
 /// Starts listening. Throws IllegalArgumentException (bad code/options) or IllegalStateException (cannot listen).
-JNIEXPORT jlong JNICALL Java_org_performous_netmike_NetMikeNative_create(JNIEnv* env, jobject, jstring code, jstring name,
+JNIEXPORT jlong JNICALL Java_org_karaoke_netmike_NetMikeNative_create(JNIEnv* env, jobject, jstring code, jstring name,
   jstring colour, jint port, jdouble sampleRate, jboolean advertise, jboolean muted) {
 	netmike::PhoneOptions opt;
 	opt.code = toString(env, code);
@@ -116,12 +116,12 @@ JNIEXPORT jlong JNICALL Java_org_performous_netmike_NetMikeNative_create(JNIEnv*
 	return 0;
 }
 
-JNIEXPORT void JNICALL Java_org_performous_netmike_NetMikeNative_destroy(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_destroy(JNIEnv*, jobject, jlong handle) {
 	delete session(handle);
 }
 
 /// samples[0..count) at the session's sample rate; lastSampleNanos on the CLOCK_MONOTONIC timebase (System.nanoTime).
-JNIEXPORT void JNICALL Java_org_performous_netmike_NetMikeNative_feed(JNIEnv* env, jobject, jlong handle,
+JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_feed(JNIEnv* env, jobject, jlong handle,
   jfloatArray samples, jint count, jlong lastSampleNanos) {
 	if (!handle || !samples || count <= 0 || count > env->GetArrayLength(samples)) return;
 	thread_local std::vector<float> buf;
@@ -130,18 +130,18 @@ JNIEXPORT void JNICALL Java_org_performous_netmike_NetMikeNative_feed(JNIEnv* en
 	session(handle)->feed(buf.data(), buf.size(), static_cast<std::int64_t>(lastSampleNanos / 1000));
 }
 
-JNIEXPORT void JNICALL Java_org_performous_netmike_NetMikeNative_setMuted(JNIEnv*, jobject, jlong handle, jboolean muted) {
+JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_setMuted(JNIEnv*, jobject, jlong handle, jboolean muted) {
 	session(handle)->setMuted(muted);
 }
 
 /// [state, hub, assigned colour, last error, mode ("pitch"/"audio"), muted ("true"/"false")]
-JNIEXPORT jobjectArray JNICALL Java_org_performous_netmike_NetMikeNative_statusText(JNIEnv* env, jobject, jlong handle) {
+JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_statusText(JNIEnv* env, jobject, jlong handle) {
 	auto st = session(handle)->status();
 	return toArray(env, {netmike::toString(st.state), st.hub, st.colour, st.error, netmike::toString(st.mode), st.muted ? "true" : "false"});
 }
 
 /// [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent]
-JNIEXPORT jdoubleArray JNICALL Java_org_performous_netmike_NetMikeNative_statusNumbers(JNIEnv* env, jobject, jlong handle) {
+JNIEXPORT jdoubleArray JNICALL Java_org_karaoke_netmike_NetMikeNative_statusNumbers(JNIEnv* env, jobject, jlong handle) {
 	auto st = session(handle)->status();
 	jdouble values[] = {static_cast<jdouble>(st.port), static_cast<jdouble>(st.slot), st.freq, st.stableDb, st.peakDb,
 	  static_cast<jdouble>(st.framesSent), static_cast<jdouble>(st.audioPacketsSent)};
@@ -151,7 +151,7 @@ JNIEXPORT jdoubleArray JNICALL Java_org_performous_netmike_NetMikeNative_statusN
 	return arr;
 }
 
-JNIEXPORT jobjectArray JNICALL Java_org_performous_netmike_NetMikeNative_drainLog(JNIEnv* env, jobject, jlong handle) {
+JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_drainLog(JNIEnv* env, jobject, jlong handle) {
 	auto lines = session(handle)->drainLog();
 	for (auto const& line: lines) platformLog(line);
 	return toArray(env, lines);

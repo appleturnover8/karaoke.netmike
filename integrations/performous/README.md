@@ -19,7 +19,7 @@ That branch has this repository as the submodule `3rdparty/netmike`, and include
 include("${NETMIKE_SOURCE_DIR}/integrations/performous/NetMikeGame.cmake")
 ```
 
-`NETMIKE_SOURCE_DIR` is the submodule unless set: `-DNETMIKE_SOURCE_DIR=/path/to/performous.netmike` builds
+`NETMIKE_SOURCE_DIR` is the submodule unless set: `-DNETMIKE_SOURCE_DIR=/path/to/karaoke.netmike` builds
 Performous with another checkout, for working on both at once.
 
 Performous then calls into it from four places:
