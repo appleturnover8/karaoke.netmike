@@ -209,7 +209,8 @@ Accepting Net Mikes must be off until the user turns it on. Performous has one s
 
 The number of slots is the number of phones that can be connected at once. A phone that finds every slot taken
 waits: the hub connects to it as soon as a slot is free. Change it at any time with `Hub::setSlotCount()`; lowering
-it disconnects the phones in the highest slots.
+it disconnects the phones in the highest slots. A phone gets its slot once it has proved that it knows the pairing
+code, so nothing else on the network can use one up.
 
 Give each slot a microphone in the game. Most games have a fixed list of microphones, each with a colour; add one
 per slot, after the wired ones, and keep it there while the slot exists, whether or not a phone is connected.
@@ -440,7 +441,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | Field | Description |
 |---|---|
 | `index` | 0-based slot |
-| `state` | `Waiting` (no phone), `Connecting` (opening the WebSocket), `Authenticating`, `Negotiating` (WebRTC), `Connected` |
+| `state` | `Waiting` (no phone), `Connecting` (opening the WebSocket), `Authenticating`, `Negotiating` (WebRTC), `Connected`. While `Connecting` or `Authenticating` the slot is still free: it only shows an attempt, and the phone may get another slot. |
 | `status` | One line for people, such as `"Waiting for a Net Mike (last: phone refused: busy)"` |
 | `address` | The phone's `host:port` |
 | `playerName`, `colour` | As the phone said hello; colour as given (`#rrggbb`) |
@@ -466,7 +467,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `std::optional<std::string> normalisePairingCode(std::string_view)` | Upper-cases, drops `-` and spaces, maps O to 0 and I and L to 1; nothing unless 26 valid characters remain |
 | `std::string formatPairingCode(std::string_view)` | Groups of 4 with dashes, for showing: `7K3M-9XQ2-HD4W-R8TN-B6FY-C1ZA-PM` |
 | `std::string pairingUri(PairingInfo const&)` | `netmike://pair?v=1&code=CODE&hub=NAME`, for the QR code |
-| `std::optional<PairingInfo> parsePairing(std::string_view, std::string* error)` | The reverse: accepts a URI or a bare code (the phone app uses it) |
+| `std::optional<PairingInfo> parsePairing(std::string_view, std::string& error)` | The reverse: accepts a URI or a bare code (the phone app uses it). `error` says why not, if it is neither; leave it out if that does not matter |
 | `std::int64_t nowUs()` | Microseconds on the steady (monotonic) clock: the clock of `PitchPoint::hubUs` |
 | `std::optional<std::uint32_t> parseColour(std::string_view)`, `std::string formatColour(std::uint32_t)` | `"#rrggbb"` and `0xRRGGBB` |
 | `std::string sanitiseName(std::string_view, std::size_t maxChars = 24)` | Valid UTF-8 only, no control or bidirectional-override characters, at most `maxChars` code points, trimmed |
@@ -629,6 +630,9 @@ the reference hub:
   (the phone app running on the hub's own computer), prefer the LAN address.
 - When an instance disappears, do not connect to it again; but leave an open connection alone until it ends.
 - Resolving can fail when a reply is lost: try again (the reference hub tries 3 times).
+- A phone's address can change while its service stays: go on resolving for as long as it is advertised (Avahi's
+  resolvers do, until freed).
+- The system's mDNS service can restart: browse afresh when it is back.
 
 Use the operating system's mDNS service (Avahi, Bonjour, Windows DNS-SD), not a responder of your own: the system's
 already has a firewall allowance.
@@ -694,7 +698,10 @@ versions can add some; a `#fragment` is ignored. The phone needs no address: the
 | Before connecting | Check that the address is a local one ([8.12](#812-local-addresses-only)) |
 | Timeouts (reference hub) | 5 s to open the WebSocket; 15 s from starting to connect until the data channels are open |
 
-The phone accepts one hub at a time. A second hub gets `{"t":"error","message":"busy"}`, and the WebSocket is closed.
+The phone accepts one hub at a time: the first to authenticate. Any other gets `{"t":"error","message":"busy"}`, and the
+WebSocket is closed. A connection that does not send a valid `auth` within 10 s is dropped, as is an authenticated one
+whose data channels are not open 10 s later. The phone keeps at most 8 connections that have not authenticated; for
+another, it drops the oldest from the address with the most.
 
 ### 8.5 Handshake messages
 
@@ -741,7 +748,8 @@ Labels: `hub-auth`, `phone-auth`, `offer`, `answer`.
 |---|---|
 | Roles | The hub is the offerer and creates every data channel; the phone answers |
 | ICE servers | None: host candidates only, so traffic cannot leave the local network |
-| Candidates | Not trickled. Each side sends its description only once candidate gathering is complete, so the SDP holds every candidate. |
+| Candidates | Not trickled. Each side sends its description only once candidate gathering is complete, so the SDP holds every candidate that may be used. |
+| Candidates left out | Those with an address that is not local ([8.12](#812-local-addresses-only)), and those of the other IP version than the signalling connection. Each side leaves them out of the SDP it sends, and ignores them in the one it gets (after checking its MAC). ICE prefers IPv6: with public IPv6 addresses in the SDP it would connect over those, and both sides would then refuse the connection. |
 | SCTP maximum message size | 16 KiB |
 | After connecting | Check that the remote address is a local one; else close |
 
@@ -779,7 +787,9 @@ The hub should sanitise the name ([8.14](#814-names)) and give one to a phone th
 `"Player N"`). A colour that is not `#rrggbb` counts as blue (`#0000ff`).
 
 **Keepalive.** A phone that receives no ping for 3 s ends the session: the hub crashed, or the phone went out of
-range, and neither closes anything. The app then goes back to "Scan to Connect" and turns the microphone off.
+range, and neither closes anything. The app then goes back to "Scan to Connect" and turns the microphone off. The
+reference hub likewise ends a connection on which nothing at all has arrived for 4 s: a little longer, so that the phone
+is listening again by the time the hub tries to reconnect.
 
 ### 8.9 Pitch packets
 
@@ -833,7 +843,8 @@ offset = t2 - (t1 + t3) / 2                  (phone clock minus hub clock)
 
 Keep the last 20 samples and use the offset of the one with the smallest round trip: it had the least room for
 uneven delay. A frame was then captured at `captureUs - offset` on the hub's clock. Until the first pong arrives,
-use the time the frame arrived.
+use the time the frame arrived. Also use that for a frame that seems to have been captured after it arrived, so that a
+phone with a wrong clock cannot make an old note look current.
 
 On the phone, `captureUs` is the centre of the analysis window that produced the frame: the analyser's FFT covers
 1024 samples, so this is about 10.7 ms (at 48 kHz) before the newest sample analysed. The app takes the capture time
@@ -1073,10 +1084,13 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
   any WebRTC is set up. 128 bits cannot be guessed, not even offline from a captured MAC.
 - **Encryption.** The signalling is TLS; everything after it is DTLS, with both sides' certificate fingerprints
   authenticated by the code. The TLS certificate is not checked, and need not be.
-- **Fixed slots.** The game's user decides how many phones can connect; no phone can take more.
+- **Fixed slots.** The game's user decides how many phones can connect; no phone can take more, and only a phone that
+  knows the code takes one.
+- **Strangers cannot keep a phone busy** by connecting to it and saying nothing: it goes on listening until a hub has
+  authenticated, and limits how many unauthenticated connections there are, and for how long.
 - **The phone's user controls the microphone.** It is on only while a hub is connected; Mute is always available,
   and only the phone's user can use it. The app always shows what it is sending.
-- **Untrusted input.** Names are sanitised, colours parsed strictly, packets checked for size and range, and
+- **Untrusted input.** Names, and other text that is logged or shown, are sanitised, colours parsed strictly, packets checked for size and range, and
   signalling messages limited to 64 KiB.
 
 The pairing code is the only secret. Anyone who sees it (on the screen, or a photo of it) can connect a phone while
@@ -1113,6 +1127,7 @@ there is a free slot, until the game makes a new code.
 | `kMaxSignallingMessage` | 64 KiB | `protocol.hh` |
 | Data channel labels | `control`, `pitch`, `audio` | `protocol.hh` |
 | `kHubSilenceLimitUs` | 3 s: the phone ends a session without pings | `protocol.hh` |
+| `kPhoneSilenceLimitUs` | 4 s: the hub ends a connection on which nothing arrives | `protocol.hh` |
 | `kMaxFramesPerPacket` | 32 | `protocol.hh` |
 | `kAudioRate`, `kAudioFrameSamples` | 48000 Hz, 960 (20 ms) | `protocol.hh` |
 | `kMaxOpusPacket` | 1275 bytes | `protocol.hh` |
@@ -1120,12 +1135,15 @@ there is a free slot, until the game makes a new code.
 | `Hub::kDefaultColour` | `0x0000FF` | `hub.hh` |
 | `kMinColourDistance` | 0.1 (OKLab) | `colour_spacing.hh` |
 | Ping interval | 500 ms | `hub.cc` |
-| Handshake timeout | 15 s | `hub.cc` |
+| Handshake timeout, hub | 15 s | `hub.cc` |
+| Connections at once to phones not authenticated yet | 16 | `hub.cc` |
 | Retry after failure / authentication failure / non-local address | 3 s / 30 s / 60 s | `hub.cc` |
 | Clock samples kept | 20 | `hub.cc` |
-| Pitch history | 12 s | `hub.cc` |
+| Pitch history | 12 s, at most 2400 frames | `hub.cc` |
 | Bad packets before disconnecting | 50 | `hub.cc` |
 | Audio jitter buffer | 60 ms, at most 200 ms | `hub.cc` |
+| Handshake timeout, phone | 10 s to authenticate, then 10 s to open the data channels | `phone_session.cc` |
+| Unauthenticated connections to a phone | 8 | `phone_session.cc` |
 | Frames per pitch packet sent | 8, every 20 ms | `phone_session.cc` |
 | Opus bit rate | 32 kbit/s, FEC on, 10 % expected loss | `phone_session.cc` |
 | Freshness threshold in Performous | 250 ms | `integrations/performous/netmikes.cc` |

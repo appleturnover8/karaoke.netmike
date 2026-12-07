@@ -24,6 +24,7 @@
 
 namespace netmike {
 
+/// A phone gets a slot once it has authenticated. Until then a free slot only shows the attempt to connect to it.
 enum class SlotState {
 	Waiting,         ///< Free: no phone assigned
 	Connecting,      ///< Opening the signalling WebSocket

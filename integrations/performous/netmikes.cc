@@ -171,17 +171,13 @@ namespace {
 	/// Puts the remote microphones at the end of the analyzers, one per slot, named after their colour as "#rrggbb":
 	/// a connected phone's own (the hub has kept it apart from the other microphones' colours), else a grey that no
 	/// other microphone looks like. A microphone's colour cannot change, so changing one replaces them all; that is
-	/// safe here, in the main menu.
-	void syncAnalyzers(Audio& audio, std::size_t count, Hub const* hub) {
+	/// safe here, in the main menu. colours: each slot's phone's, or none while it has no phone.
+	void syncAnalyzers(Audio& audio, std::vector<std::optional<std::uint32_t>> colours) {
 		auto& analyzers = audio.analyzers();
 		std::vector<std::string> current;
 		for (auto const& a: analyzers) if (a.isRemote()) current.push_back(a.getId());
 		std::vector<std::uint32_t> shown = hardwareColours(audio);
-		std::vector<std::optional<std::uint32_t>> colours(count);
-		for (std::size_t slot = 0; hub && slot < count; ++slot) {
-			colours[slot] = parseColour(hub->slotColour(slot));
-			if (colours[slot]) shown.push_back(*colours[slot]);
-		}
+		for (auto const& colour: colours) if (colour) shown.push_back(*colour);
 		std::vector<std::string> ids;
 		for (auto& colour: colours) {
 			if (!colour) shown.push_back(*(colour = distinctColour(kNoPhoneColour, shown)));
@@ -205,7 +201,7 @@ void updateMicrophones(Audio& audio) {
 	std::size_t const wanted = std::min<std::size_t>(config["audio/net_mikes"].ui(), Hub::kMaxSlots);
 	if (wanted != s.failedSlots) s.failedSlots = 0;
 	if (wanted == 0 || wanted == s.failedSlots) {
-		syncAnalyzers(audio, 0, nullptr);
+		syncAnalyzers(audio, {});
 		if (s.running) {
 			audio.setPassThroughSource({});
 			std::shared_ptr<Hub> old;
@@ -243,7 +239,7 @@ void updateMicrophones(Audio& audio) {
 		} catch (std::exception const& e) {
 			SpdLogger::error(LogSystem::AUDIO, "Net Mike: could not start, exception={}", e.what());
 			s.failedSlots = wanted;
-			syncAnalyzers(audio, 0, nullptr);
+			syncAnalyzers(audio, {});
 			return;
 		}
 		s.running = true;
@@ -262,7 +258,9 @@ void updateMicrophones(Audio& audio) {
 		hub->setSlotCount(count);
 		s.slots = count;
 	}
-	syncAnalyzers(audio, count, hub.get());
+	std::vector<std::optional<std::uint32_t>> colours;
+	for (std::size_t slot = 0; slot < count; ++slot) colours.push_back(parseColour(hub->slotColour(slot)));
+	syncAnalyzers(audio, std::move(colours));
 	announce(s, count);
 }
 

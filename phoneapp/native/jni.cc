@@ -58,7 +58,7 @@ namespace {
 		if (jclass c = env->FindClass(className)) env->ThrowNew(c, msg.c_str());
 	}
 
-	PhoneSession* session(jlong handle) { return reinterpret_cast<PhoneSession*>(handle); }
+	PhoneSession& session(jlong handle) { return *reinterpret_cast<PhoneSession*>(handle); }
 }
 
 extern "C" {
@@ -73,7 +73,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
 /// and error says why, if text is neither.
 JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_parsePairing(JNIEnv* env, jobject, jstring text) {
 	std::string error;
-	auto info = netmike::parsePairing(toString(env, text), &error);
+	auto info = netmike::parsePairing(toString(env, text), error);
 	return info ? toArray(env, {info->code, info->hubName, ""}) : toArray(env, {"", "", error});
 }
 
@@ -117,7 +117,7 @@ JNIEXPORT jlong JNICALL Java_org_karaoke_netmike_NetMikeNative_create(JNIEnv* en
 }
 
 JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_destroy(JNIEnv*, jobject, jlong handle) {
-	delete session(handle);
+	delete reinterpret_cast<PhoneSession*>(handle);
 }
 
 /// samples[0..count) at the session's sample rate; lastSampleNanos on the CLOCK_MONOTONIC timebase (System.nanoTime).
@@ -127,22 +127,22 @@ JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_feed(JNIEnv* env, 
 	thread_local std::vector<float> buf;
 	buf.resize(static_cast<std::size_t>(count));
 	env->GetFloatArrayRegion(samples, 0, count, buf.data());
-	session(handle)->feed(buf.data(), buf.size(), static_cast<std::int64_t>(lastSampleNanos / 1000));
+	session(handle).feed(buf.data(), buf.size(), static_cast<std::int64_t>(lastSampleNanos / 1000));
 }
 
 JNIEXPORT void JNICALL Java_org_karaoke_netmike_NetMikeNative_setMuted(JNIEnv*, jobject, jlong handle, jboolean muted) {
-	session(handle)->setMuted(muted);
+	session(handle).setMuted(muted);
 }
 
 /// [state, hub, assigned colour, last error, mode ("pitch"/"audio"), muted ("true"/"false")]
 JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_statusText(JNIEnv* env, jobject, jlong handle) {
-	auto st = session(handle)->status();
+	auto st = session(handle).status();
 	return toArray(env, {netmike::toString(st.state), st.hub, st.colour, st.error, netmike::toString(st.mode), st.muted ? "true" : "false"});
 }
 
 /// [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent]
 JNIEXPORT jdoubleArray JNICALL Java_org_karaoke_netmike_NetMikeNative_statusNumbers(JNIEnv* env, jobject, jlong handle) {
-	auto st = session(handle)->status();
+	auto st = session(handle).status();
 	jdouble values[] = {static_cast<jdouble>(st.port), static_cast<jdouble>(st.slot), st.freq, st.stableDb, st.peakDb,
 	  static_cast<jdouble>(st.framesSent), static_cast<jdouble>(st.audioPacketsSent)};
 	constexpr jsize n = sizeof values / sizeof values[0];
@@ -152,7 +152,7 @@ JNIEXPORT jdoubleArray JNICALL Java_org_karaoke_netmike_NetMikeNative_statusNumb
 }
 
 JNIEXPORT jobjectArray JNICALL Java_org_karaoke_netmike_NetMikeNative_drainLog(JNIEnv* env, jobject, jlong handle) {
-	auto lines = session(handle)->drainLog();
+	auto lines = session(handle).drainLog();
 	for (auto const& line: lines) platformLog(line);
 	return toArray(env, lines);
 }

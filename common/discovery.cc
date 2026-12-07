@@ -17,6 +17,7 @@
 #include <avahi-common/error.h>
 #include <avahi-common/malloc.h>
 #include <avahi-common/thread-watch.h>
+#include <avahi-common/timeval.h>
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,31 +45,70 @@ namespace netmike {
 #ifdef NETMIKE_HAVE_AVAHI
 
 namespace {
-	/// Owns an Avahi client running on its own thread.
+	/// Owns an Avahi client running on its own thread. A client that has failed (the daemon stopped or restarted) is of
+	/// no more use, so another takes its place kRetryMs later, and waits for the daemon if it is not back yet.
 	struct AvahiBase {
+		static constexpr unsigned kRetryMs = 1000;
 		AvahiThreadedPoll* poll = nullptr;
 		AvahiClient* client = nullptr;
+		AvahiTimeout* retry = nullptr;
+		AvahiClientCallback clientCallback = nullptr;
+		void* clientUserdata = nullptr;
 		mutable std::mutex errorMutex;
 		std::string errorText;
 
 		void setError(std::string e) { std::lock_guard<std::mutex> l(errorMutex); errorText = std::move(e); }
 		std::string error() const { std::lock_guard<std::mutex> l(errorMutex); return errorText; }
 
-		/// Creates the client; clientCb may already run (and must use its own client argument) before this returns.
-		void start(AvahiClientCallback clientCb, void* userdata) {
+		/// Creates the client; cb may already run (and must use its own client argument) before this returns.
+		void start(AvahiClientCallback cb, void* userdata) {
+			clientCallback = cb;
+			clientUserdata = userdata;
 			poll = avahi_threaded_poll_new();
 			if (!poll) { setError("cannot create Avahi poll"); return; }
-			int err = 0;
-			client = avahi_client_new(avahi_threaded_poll_get(poll), AvahiClientFlags(0), clientCb, userdata, &err);
-			if (!client) { setError(std::string("Avahi unavailable: ") + avahi_strerror(err)); return; }
+			connect();
 			if (avahi_threaded_poll_start(poll) < 0) setError("cannot start Avahi thread");
 		}
 		void stop() {
 			if (poll) avahi_threaded_poll_stop(poll);
-			if (client) avahi_client_free(client);  // Also frees browsers and entry groups
+			if (retry) avahi_threaded_poll_get(poll)->timeout_free(retry);
+			if (client) avahi_client_free(client);  // Also frees browsers, resolvers and entry groups
 			if (poll) avahi_threaded_poll_free(poll);
 			poll = nullptr;
 			client = nullptr;
+			retry = nullptr;
+		}
+		/// For the client callback to call first, in every state.
+		void stateChanged(AvahiClient* c, AvahiClientState state) {
+			if (state == AVAHI_CLIENT_CONNECTING) {
+				setError("the Avahi daemon is not running");
+			} else if (state == AVAHI_CLIENT_FAILURE) {
+				setError(std::string("Avahi failure: ") + avahi_strerror(avahi_client_errno(c)));
+				retryLater();
+			}
+		}
+
+	  private:
+		void connect() {
+			int err = 0;
+			client = avahi_client_new(avahi_threaded_poll_get(poll), AVAHI_CLIENT_NO_FAIL, clientCallback, clientUserdata, &err);
+			if (client) return;
+			setError(std::string("Avahi unavailable: ") + avahi_strerror(err));
+			retryLater();
+		}
+		void retryLater() {
+			if (retry) return;
+			AvahiPoll const& api = *avahi_threaded_poll_get(poll);
+			timeval at{};
+			avahi_elapse_time(&at, kRetryMs, 0);
+			retry = api.timeout_new(&api, &at, retryCb, this);
+		}
+		static void retryCb(AvahiTimeout* timeout, void* ud) {
+			auto& self = *static_cast<AvahiBase*>(ud);
+			avahi_threaded_poll_get(self.poll)->timeout_free(timeout);
+			self.retry = nullptr;
+			if (self.client) avahi_client_free(std::exchange(self.client, nullptr));
+			self.connect();
 		}
 	};
 }
@@ -78,8 +118,12 @@ struct Browser::Impl: AvahiBase {
 	Callback cb;
 	std::function<void(std::string const&)> logFn;
 	AvahiServiceBrowser* browser = nullptr;
-	// Services browsed but not yet resolved, by (name, interface, protocol): failed resolve attempts so far
-	std::map<std::tuple<std::string, int, int>, int> resolving;
+	/// Kept for as long as the service is advertised: it reports the address again whenever that changes
+	struct Resolver {
+		AvahiServiceResolver* avahi = nullptr;
+		int failures = 0;  // In a row
+	};
+	std::map<std::tuple<std::string, int, int>, Resolver> resolvers;  // By (name, interface, protocol)
 	// Instance name -> (interface, protocol) -> resolved address. A service shows up once per interface.
 	std::map<std::string, std::map<std::pair<int, int>, ServiceInfo>> seen;
 
@@ -95,39 +139,49 @@ struct Browser::Impl: AvahiBase {
 	}
 
 	static void clientCb(AvahiClient* c, AvahiClientState state, void* ud) {
-		auto* self = static_cast<Impl*>(ud);
-		if (state == AVAHI_CLIENT_S_RUNNING && !self->browser) {
-			self->browser = avahi_service_browser_new(c, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, kServiceType, nullptr, AvahiLookupFlags(0), browseCb, self);
-			if (!self->browser) self->setError(std::string("mDNS browse failed: ") + avahi_strerror(avahi_client_errno(c)));
-		} else if (state == AVAHI_CLIENT_FAILURE) {
-			self->setError(std::string("Avahi failure: ") + avahi_strerror(avahi_client_errno(c)));
+		auto& self = *static_cast<Impl*>(ud);
+		self.stateChanged(c, state);
+		if (state == AVAHI_CLIENT_FAILURE) {
+			self.log(self.error() + "; browsing again once the daemon is back");
+			self.forgetAll();
+		} else if (state == AVAHI_CLIENT_S_RUNNING && !self.browser) {
+			self.browser = avahi_service_browser_new(c, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, kServiceType, nullptr, AvahiLookupFlags(0), browseCb, &self);
+			self.setError(self.browser ? "" : std::string("mDNS browse failed: ") + avahi_strerror(avahi_client_errno(c)));
 		}
+	}
+
+	/// The client has failed: whatever was found is unknown again. Its browser and resolvers are freed with it.
+	void forgetAll() {
+		browser = nullptr;
+		resolvers.clear();
+		auto const gone = std::exchange(seen, {});
+		for (auto const& [name, addresses]: gone) cb(false, ServiceInfo{name, "", 0});
 	}
 
 	static void browseCb(AvahiServiceBrowser* b, AvahiIfIndex iface, AvahiProtocol proto, AvahiBrowserEvent event,
 	  char const* name, char const* type, char const* domain, AvahiLookupResultFlags, void* ud) {
-		auto* self = static_cast<Impl*>(ud);
+		auto& self = *static_cast<Impl*>(ud);
 		switch (event) {
 		  case AVAHI_BROWSER_NEW:
-			self->log("\"" + std::string(name) + "\" advertised (interface " + std::to_string(iface) + "), resolving");
-			self->resolving[{name, iface, proto}] = 0;
-			self->resolve(avahi_service_browser_get_client(b), iface, proto, name, type, domain);
+			self.log("\"" + std::string(name) + "\" advertised (interface " + std::to_string(iface) + "), resolving");
+			self.stopResolver({name, iface, proto});
+			self.resolve(avahi_service_browser_get_client(b), iface, proto, name, type, domain);
 			break;
 		  case AVAHI_BROWSER_REMOVE: {
-			self->resolving.erase({name, iface, proto});
-			auto it = self->seen.find(name);
-			if (it == self->seen.end()) break;
+			self.stopResolver({name, iface, proto});
+			auto it = self.seen.find(name);
+			if (it == self.seen.end()) break;
 			it->second.erase({iface, proto});
 			if (it->second.empty()) {
-				self->seen.erase(it);
-				self->cb(false, ServiceInfo{name, "", 0});
+				self.seen.erase(it);
+				self.cb(false, ServiceInfo{name, "", 0});
 			} else {
-				self->report(name);
+				self.report(name);
 			}
 			break;
 		  }
 		  case AVAHI_BROWSER_FAILURE:
-			self->setError(std::string("mDNS browse failed: ") + avahi_strerror(avahi_client_errno(avahi_service_browser_get_client(b))));
+			self.setError(std::string("mDNS browse failed: ") + avahi_strerror(avahi_client_errno(avahi_service_browser_get_client(b))));
 			break;
 		  default:
 			break;
@@ -137,34 +191,47 @@ struct Browser::Impl: AvahiBase {
 	static void resolveCb(AvahiServiceResolver* r, AvahiIfIndex iface, AvahiProtocol proto, AvahiResolverEvent event,
 	  char const* name, char const* type, char const* domain, char const*, AvahiAddress const* address, std::uint16_t port,
 	  AvahiStringList*, AvahiLookupResultFlags, void* ud) {
-		auto* self = static_cast<Impl*>(ud);
+		auto& self = *static_cast<Impl*>(ud);
 		auto* c = avahi_service_resolver_get_client(r);
-		auto key = std::make_tuple(std::string(name ? name : ""), int(iface), int(proto));
+		auto const key = std::make_tuple(std::string(name ? name : ""), static_cast<int>(iface), static_cast<int>(proto));
+		auto it = self.resolvers.find(key);
+		if (it == self.resolvers.end()) return;
 		if (event == AVAHI_RESOLVER_FOUND && address) {
-			self->resolving.erase(key);
+			it->second.failures = 0;
 			char buf[AVAHI_ADDRESS_STR_MAX];
 			avahi_address_snprint(buf, sizeof buf, address);
-			self->seen[name][{iface, proto}] = ServiceInfo{name, buf, port};
-			self->report(name);
-		} else if (auto it = self->resolving.find(key); it != self->resolving.end()) {
-			// Still advertised (no REMOVE since): a lost reply should not lose the phone for good
-			std::string why = avahi_strerror(avahi_client_errno(c));
-			if (++it->second < kResolveAttempts) {
-				self->log("cannot resolve \"" + std::get<0>(key) + "\" (" + why + "), trying again");
-				self->resolve(c, iface, proto, name, type, domain);
-			} else {
-				self->log("cannot resolve \"" + std::get<0>(key) + "\" (" + why + "), giving up until it is advertised again");
-				self->resolving.erase(it);
-			}
+			self.seen[name][{iface, proto}] = ServiceInfo{name, buf, port};
+			self.report(name);
+			return;
 		}
-		avahi_service_resolver_free(r);
+		// Still advertised (no REMOVE since): a lost reply should not lose the phone for good
+		std::string const why = avahi_strerror(avahi_client_errno(c));
+		bool const again = ++it->second.failures < kResolveAttempts;
+		self.log("cannot resolve \"" + std::get<0>(key) + "\" (" + why + "), " + (again ? "trying again" : "giving up until it is advertised again"));
+		avahi_service_resolver_free(std::exchange(it->second.avahi, nullptr));
+		if (again) self.resolve(c, iface, proto, name, type, domain);
+		else self.resolvers.erase(it);
 	}
 
+	/// Starts resolving a service; a resolver of it that is there already keeps its count of failures.
 	void resolve(AvahiClient* c, AvahiIfIndex iface, AvahiProtocol proto, char const* name, char const* type,
 	  char const* domain) {
+		auto const key = std::make_tuple(std::string(name), static_cast<int>(iface), static_cast<int>(proto));
 		// IPv4 addresses only: IPv6 link-local would need a zone index in the WebSocket URL
-		if (!avahi_service_resolver_new(c, iface, proto, name, type, domain, AVAHI_PROTO_INET, AvahiLookupFlags(0), resolveCb, this))
+		auto* r = avahi_service_resolver_new(c, iface, proto, name, type, domain, AVAHI_PROTO_INET, AvahiLookupFlags(0), resolveCb, this);
+		if (r) {
+			resolvers[key].avahi = r;
+		} else {
 			log("cannot resolve \"" + std::string(name) + "\": " + avahi_strerror(avahi_client_errno(c)));
+			resolvers.erase(key);
+		}
+	}
+
+	void stopResolver(std::tuple<std::string, int, int> const& key) {
+		auto it = resolvers.find(key);
+		if (it == resolvers.end()) return;
+		avahi_service_resolver_free(it->second.avahi);
+		resolvers.erase(it);
 	}
 
 	void log(std::string const& line) { if (logFn) logFn(line); }
@@ -202,16 +269,17 @@ struct Publisher::Impl: AvahiBase {
 	}
 
 	static void clientCb(AvahiClient* c, AvahiClientState state, void* ud) {
-		auto* self = static_cast<Impl*>(ud);
-		if (state == AVAHI_CLIENT_S_RUNNING) self->publish(c);
-		else if ((state == AVAHI_CLIENT_S_COLLISION || state == AVAHI_CLIENT_S_REGISTERING) && self->group) avahi_entry_group_reset(self->group);
-		else if (state == AVAHI_CLIENT_FAILURE) self->setError(std::string("Avahi failure: ") + avahi_strerror(avahi_client_errno(c)));
+		auto& self = *static_cast<Impl*>(ud);
+		self.stateChanged(c, state);
+		if (state == AVAHI_CLIENT_FAILURE) self.group = nullptr;  // It is freed with the client
+		else if (state == AVAHI_CLIENT_S_RUNNING) { self.setError(""); self.publish(c); }
+		else if ((state == AVAHI_CLIENT_S_COLLISION || state == AVAHI_CLIENT_S_REGISTERING) && self.group) avahi_entry_group_reset(self.group);
 	}
 	static void groupCb(AvahiEntryGroup* g, AvahiEntryGroupState state, void* ud) {
-		auto* self = static_cast<Impl*>(ud);
-		self->group = g;
-		if (state == AVAHI_ENTRY_GROUP_COLLISION) self->rename(avahi_entry_group_get_client(g));
-		else if (state == AVAHI_ENTRY_GROUP_FAILURE) self->setError("mDNS publish failed");
+		auto& self = *static_cast<Impl*>(ud);
+		self.group = g;
+		if (state == AVAHI_ENTRY_GROUP_COLLISION) self.rename(avahi_entry_group_get_client(g));
+		else if (state == AVAHI_ENTRY_GROUP_FAILURE) self.setError("mDNS publish failed");
 	}
 };
 
@@ -401,14 +469,13 @@ struct Browser::Impl {
 		}
 	}
 
-	static void startResolve(Anchor* anchor, std::shared_ptr<State> const& st, std::wstring const& name) {
-		std::wstring const* stable;
-		{
-			std::lock_guard<std::mutex> l(anchor->namesMutex);
-			stable = &*anchor->names.insert(name).first;  // std::set nodes stay put
-		}
+	static void startResolve(Anchor& anchor, std::shared_ptr<State> const& st, std::wstring const& name) {
+		std::wstring const& stable = [&]() -> std::wstring const& {
+			std::lock_guard<std::mutex> l(anchor.namesMutex);
+			return *anchor.names.insert(name).first;  // std::set nodes stay put
+		}();
 		DnsServiceCancel cancel{};
-		DnsServiceResolveRequest req{kDnsQueryRequestVersion1, 0, const_cast<PWSTR>(stable->c_str()), &resolveCb, anchor};
+		DnsServiceResolveRequest req{kDnsQueryRequestVersion1, 0, const_cast<PWSTR>(stable.c_str()), &resolveCb, &anchor};
 		DNS_STATUS const s = dnsSd().resolve(&req, &cancel);
 		if (s == kDnsRequestPending) return;
 		std::lock_guard<std::mutex> l(st->mutex);
@@ -417,8 +484,8 @@ struct Browser::Impl {
 	}
 
 	static VOID WINAPI browseCb(DWORD status, PVOID context, DNS_RECORDW* records) {
-		auto* anchor = static_cast<Anchor*>(context);
-		std::shared_ptr<State> st = anchor->state.lock();
+		auto& anchor = *static_cast<Anchor*>(context);
+		std::shared_ptr<State> st = anchor.state.lock();
 		std::vector<Event> events;
 		std::vector<std::wstring> toResolve;
 		if (st) {
@@ -456,8 +523,8 @@ struct Browser::Impl {
 	}
 
 	static VOID WINAPI resolveCb(DWORD status, PVOID context, DnsServiceInstance* instance) {
-		auto* anchor = static_cast<Anchor*>(context);
-		std::shared_ptr<State> st = anchor->state.lock();
+		auto& anchor = *static_cast<Anchor*>(context);
+		std::shared_ptr<State> st = anchor.state.lock();
 		std::vector<Event> events;
 		if (st) {
 			std::lock_guard<std::mutex> l(st->mutex);
@@ -496,7 +563,7 @@ Browser::Browser(Callback cb, std::function<void(std::string const&)> log): self
 		return;
 	}
 	self->startBrowse();
-	self->refresher = std::thread([impl = self.get()] { impl->refresh(); });
+	self->refresher = std::thread([&impl = *self] { impl.refresh(); });
 }
 Browser::~Browser() {
 	{

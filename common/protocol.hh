@@ -67,6 +67,9 @@ constexpr char const* kPitchLabel = "pitch";
 constexpr char const* kAudioLabel = "audio";
 /// A connected phone that hears no ping from the hub for this long ends the session (see the protocol above)
 constexpr std::int64_t kHubSilenceLimitUs = 3'000'000;
+/// A hub that hears nothing from a connected phone for this long ends the connection. Longer than kHubSilenceLimitUs, so
+/// that the phone has given up too, and is listening again, when the hub tries it again.
+constexpr std::int64_t kPhoneSilenceLimitUs = 4'000'000;
 
 /// What a phone sends while not muted.
 enum class SendMode { Pitch, Audio };
@@ -119,8 +122,9 @@ struct PairingInfo {
 constexpr char const* kPairingUriPrefix = "netmike://pair?";
 std::string pairingUri(PairingInfo const& info);
 /// Accepts a pairing URI (scanned or pasted) or a bare pairing code (typed). nullopt if it is neither, with the
-/// reason in *error if given.
-std::optional<PairingInfo> parsePairing(std::string_view text, std::string* error = nullptr);
+/// reason in error.
+std::optional<PairingInfo> parsePairing(std::string_view text, std::string& error);
+std::optional<PairingInfo> parsePairing(std::string_view text);  ///< The same, for when the reason does not matter
 /// 32 random bytes as hex.
 std::string randomNonce();
 /// HMAC-SHA256 (hex) keyed by the normalised pairing code over the length-prefixed protocol tag, label and parts.
@@ -135,6 +139,11 @@ bool macEqual(std::string const& a, std::string const& b);
 bool isLocalAddress(std::string const& ip);
 /// "1.2.3.4:5" or "[::1]:5" -> "1.2.3.4" / "::1".
 std::string hostOf(std::string const& address);
+/// An SDP without the ICE candidates that must not or need not be used: those with an address that is not local (see
+/// isLocalAddress), and those of the other IP version than signallingHost, the numeric address of the peer's end of the
+/// signalling connection. ICE prefers IPv6, and on a network with public IPv6 addresses would connect over those, which
+/// both sides then refuse; the IP version that carries the signalling is known to work between the two.
+std::string usableCandidatesOnly(std::string const& sdp, std::string const& signallingHost);
 
 // ---- Pitch data ----
 

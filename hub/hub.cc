@@ -46,6 +46,10 @@ namespace {
 	constexpr std::int64_t kRefusedRetryUs = 60'000'000;  // After a non-local address
 	constexpr std::int64_t kPingIntervalUs = 500'000;
 	constexpr std::int64_t kHistoryUs = 12'000'000;
+	constexpr std::size_t kMaxHistory = 2400;             // Frames: twice what a phone sends in kHistoryUs
+	constexpr std::int64_t kMaxClockUs = std::int64_t{1} << 60;  // No clock gets this far; larger ones could overflow
+	constexpr std::size_t kMaxAttempts = 16;  // Connections at once to phones that have not authenticated
+	constexpr std::size_t kMaxForeignText = 80;  // Characters logged or shown of what another device sent
 	constexpr std::int64_t kSnapshotIntervalUs = 50'000;
 	constexpr std::int64_t kStatsLogIntervalUs = 5'000'000;
 	constexpr std::size_t kClockSamples = 20;
@@ -92,6 +96,9 @@ namespace {
 		if (it == j.end() || !it->is_number_integer()) return std::nullopt;
 		return it->get<std::int64_t>();
 	}
+	bool isPlausibleTime(std::int64_t us) { return us > -kMaxClockUs && us < kMaxClockUs; }
+	/// What another device sent, for a log line or the status
+	std::string foreign(std::string const& text) { return sanitiseName(text, kMaxForeignText); }
 	bool isNonce(std::string const& s) {
 		return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
 	}
@@ -110,7 +117,9 @@ namespace {
 struct Hub::Impl {
 	struct Connection {
 		std::uint64_t id = 0;
-		std::size_t slot = 0;
+		/// From when the phone has proved that it knows the pairing code: anything on the network can look like a phone
+		/// until then, and must not keep real ones out
+		std::optional<std::size_t> slot;
 		std::string peerKey, host;
 		std::uint16_t port = 0;
 		SlotState state = SlotState::Connecting;
@@ -127,6 +136,7 @@ struct Hub::Impl {
 		// Clock: pending pings and (rtt, offset = phone clock - hub clock) samples
 		std::map<std::int64_t, std::int64_t> pings;
 		std::int64_t nextPingId = 1, lastPingUs = 0;
+		std::int64_t lastHeardUs = 0;  ///< When anything last came from the phone, once connected
 		std::deque<std::pair<std::int64_t, std::int64_t>> clockSamples;
 		std::optional<std::int64_t> offsetUs, rttUs;
 		// Pitch
@@ -220,13 +230,26 @@ struct Hub::Impl {
 	void left(Connection& c) {
 		if (!c.joined) return;
 		c.joined = false;
-		if (opt.onPlayer) opt.onPlayer(c.slot, c.playerName, false);
+		if (opt.onPlayer) opt.onPlayer(*c.slot, c.playerName, false);
 	}
 	void post(std::function<void()> task) { netmike::post(queue, std::move(task)); }
 
-	Connection* find(std::uint64_t id) {
+	/// What a connection's log lines start with: its slot, once it has one
+	static std::string title(Connection const& c) {
+		return c.slot ? "Slot " + std::to_string(*c.slot + 1) : "Phone " + endpoint(c.host, c.port);
+	}
+
+	std::optional<std::size_t> freeSlot() const {
+		for (std::size_t i = 0; i < slotCount; ++i) if (!slots[i].conn) return i;
+		return std::nullopt;
+	}
+	/// Shown with a free slot: why the last attempt to fill one failed
+	void setFreeSlotError(std::string const& why) { if (auto i = freeSlot()) slots[*i].lastError = why; }
+
+	/// Null if it has ended. Hold on to the result while using the connection: fail() drops the hub's own references.
+	std::shared_ptr<Connection> find(std::uint64_t id) const {
 		auto it = connections.find(id);
-		return it == connections.end() ? nullptr : it->second.get();
+		return it == connections.end() ? nullptr : it->second;
 	}
 
 	void run() {
@@ -259,20 +282,53 @@ struct Hub::Impl {
 				if (now - c.startedUs > kHandshakeTimeoutUs) fail(c, "handshake timed out", kRetryUs);
 				continue;
 			}
+			// A phone out of Wi-Fi range closes nothing, and ICE's own timeouts take over 10 s
+			if (now - c.lastHeardUs > kPhoneSilenceLimitUs) {
+				fail(c, "no word from the phone for " + std::to_string((now - c.lastHeardUs) / 1'000'000) + " s", kRetryUs);
+				continue;
+			}
 			if (now - c.lastPingUs >= kPingIntervalUs) sendPing(c, now);
 			if (now - c.lastStatsUs >= kStatsLogIntervalUs) logStats(c, now);
 		}
-		if (slotCount > 0) {
-			for (auto& [key, peer]: peers) {
-				if (!peer.present || peer.connection || now < peer.nextAttemptUs) continue;
-				if (sameEndpointElsewhere(key, peer)) continue;
-				auto free = std::find_if(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(slotCount), [](Slot const& s) { return !s.conn; });
-				if (free == slots.begin() + static_cast<std::ptrdiff_t>(slotCount)) break;
-				connect(key, peer, static_cast<std::size_t>(free - slots.begin()), now);
-			}
-		}
+		attemptPeers(now);
 		scheduleScan(now);
 		if (now - lastSnapshotUs >= kSnapshotIntervalUs) publish(now);
+	}
+
+	/// Connects to phones while a slot is free. Several at once, whatever the number of free slots: the first to
+	/// authenticate get them (see takeSlot).
+	void attemptPeers(std::int64_t now) {
+		if (!freeSlot()) return;
+		std::size_t attempts = 0;
+		for (auto const& [id, conn]: connections) if (!conn->slot) ++attempts;
+		// The longest due first, and so new ones before any that have been tried: a lot of false ones cannot keep a
+		// real one waiting for long
+		std::vector<std::map<std::string, Peer>::iterator> due;
+		for (auto it = peers.begin(); it != peers.end(); ++it) {
+			Peer const& p = it->second;
+			if (p.present && !p.connection && now >= p.nextAttemptUs) due.push_back(it);
+		}
+		std::stable_sort(due.begin(), due.end(), [](auto a, auto b) { return a->second.nextAttemptUs < b->second.nextAttemptUs; });
+		for (auto it: due) {
+			if (attempts >= kMaxAttempts) break;
+			if (sameEndpointElsewhere(it->first, it->second)) continue;
+			if (connect(it->first, it->second, now)) ++attempts;
+		}
+	}
+
+	/// Gives a phone that has authenticated a free slot; false if there is none. With the last one, the attempts to
+	/// connect to other phones end: they are tried again once a slot is free.
+	bool takeSlot(std::shared_ptr<Connection> const& conn) {
+		auto const slot = freeSlot();
+		if (!slot) return false;
+		conn->slot = slot;
+		slots[*slot].conn = conn;
+		slots[*slot].lastError.clear();
+		if (!freeSlot()) endAttempts();
+		return true;
+	}
+	void endAttempts() {
+		for (auto& [id, conn]: std::map(connections)) if (!conn->slot) fail(*conn, "no free slot any more", 0);
 	}
 
 	/// The same phone can be known twice (mDNS and --peer, or mDNS and a scan): connect to it only once, and to a
@@ -290,9 +346,8 @@ struct Hub::Impl {
 	/// Starts a scan when it is needed: a slot is free and mDNS has found no phone (HubOptions::scanFallback).
 	void scheduleScan(std::int64_t now) {
 		if (scanRunning) return;
-		bool const freeSlot = std::any_of(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(slotCount), [](Slot const& s) { return !s.conn; });
 		bool const mdnsFound = std::any_of(peers.begin(), peers.end(), [](auto const& p) { return p.second.present && p.first.rfind("mdns:", 0) == 0; });
-		if (!opt.scanFallback || !freeSlot || mdnsFound) {
+		if (!opt.scanFallback || !freeSlot() || mdnsFound) {
 			scanNeededSinceUs = 0;
 			return;
 		}
@@ -317,12 +372,10 @@ struct Hub::Impl {
 		log("Network scan #" + std::to_string(scansTotal) + " starting. FALLBACK ONLY, because " + why + ": trying TCP port "
 		  + std::to_string(kDefaultPort) + " on the local network to find phones that mDNS has not (see network_scan.hh)");
 		std::weak_ptr<Queue> q = queue;
-		std::atomic<bool> const* cancel = &scanCancel;
-		Impl* impl = this;
-		scanThread = std::thread([impl, q, cancel] {
-			auto line = [impl, q](std::string const& text) { netmike::post(q, [impl, text] { impl->log("Network scan: " + text); }); };
-			ScanResult r = scanForPhones(kDefaultPort, *cancel, line);
-			netmike::post(q, [impl, r = std::move(r)] { impl->scanDone(r); });
+		scanThread = std::thread([this, q] {
+			auto line = [this, q](std::string const& text) { netmike::post(q, [this, text] { log("Network scan: " + text); }); };
+			ScanResult r = scanForPhones(kDefaultPort, scanCancel, line);
+			netmike::post(q, [this, r = std::move(r)] { scanDone(r); });
 		});
 	}
 
@@ -394,14 +447,17 @@ struct Hub::Impl {
 			slots[i].lastError.clear();
 		}
 		slotCount = count;
+		if (!freeSlot()) endAttempts();
 	}
 
 	void peerFound(ServiceInfo const& info, bool manual) {
 		std::string key = (manual ? "peer:" : "mdns:") + (manual ? endpoint(info.host, info.port) : info.name);
 		auto [it, inserted] = peers.try_emplace(key);
 		Peer& p = it->second;
-		if (inserted || p.host != info.host || p.port != info.port)
-			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + info.name + "\" ") + "at " + endpoint(info.host, info.port));
+		if (inserted || p.host != info.host || p.port != info.port) {
+			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + foreign(info.name) + "\" ") + "at " + endpoint(info.host, info.port));
+			p.nextAttemptUs = 0;  // What went wrong at another address says nothing about this one
+		}
 		p.label = manual ? endpoint(info.host, info.port) : info.name;
 		p.host = info.host;
 		p.port = info.port;
@@ -412,33 +468,32 @@ struct Hub::Impl {
 	void peerLost(std::string const& name) {
 		auto it = peers.find("mdns:" + name);
 		if (it == peers.end()) return;
-		log("Net Mike \"" + name + "\" is no longer advertised");
+		log("Net Mike \"" + foreign(name) + "\" is no longer advertised");
 		it->second.present = false;
 		if (!it->second.connection) peers.erase(it);  // A live connection keeps going until it drops
 	}
 
 	// ---- Connection lifecycle ----
 
-	void connect(std::string const& key, Peer& peer, std::size_t slot, std::int64_t now) {
+	/// False if it must not connect to that address.
+	bool connect(std::string const& key, Peer& peer, std::int64_t now) {
 		std::string where = endpoint(peer.host, peer.port);
 		if (!isLocalAddress(peer.host)) {
 			log("Refusing " + where + ": not a local network address");
-			slots[slot].lastError = "refused " + where + " (not local)";
+			setFreeSlotError("refused " + where + " (not local)");
 			peer.nextAttemptUs = now + kRefusedRetryUs;
-			return;
+			return false;
 		}
 		auto conn = std::make_shared<Connection>();
 		Connection& c = *conn;
 		c.id = nextConnId++;
-		c.slot = slot;
 		c.peerKey = key;
 		c.host = peer.host;
 		c.port = peer.port;
 		c.startedUs = now;
 		connections[c.id] = conn;
-		slots[slot].conn = conn;
 		peer.connection = c.id;
-		log("Slot " + std::to_string(slot + 1) + ": connecting to " + where);
+		log(title(c) + ": connecting");
 
 		rtc::WebSocket::Configuration cfg;
 		// The phone's certificate is self-signed and cannot be verified. TLS still hides the signalling from passive
@@ -449,26 +504,27 @@ struct Hub::Impl {
 		c.ws = std::make_shared<rtc::WebSocket>(cfg);
 		std::weak_ptr<Queue> q = queue;
 		auto id = c.id;
-		c.ws->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) wsOpen(*cur); }); });
+		c.ws->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) wsOpen(*cur); }); });
 		c.ws->onMessage([this, q, id](rtc::message_variant m) {
 			if (auto* text = std::get_if<std::string>(&m)) {
-				netmike::post(q, [this, id, s = std::move(*text)] { if (auto* cur = find(id)) signal(*cur, s); });
+				netmike::post(q, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) signal(cur, s); });
 			}
 		});
-		c.ws->onError([this, q, id](std::string e) { netmike::post(q, [this, id, e] { if (auto* cur = find(id)) fail(*cur, "signalling error: " + e, kRetryUs); }); });
+		c.ws->onError([this, q, id](std::string e) { netmike::post(q, [this, id, e] { if (auto const cur = find(id)) fail(*cur, "signalling error: " + e, kRetryUs); }); });
 		// The phone closes signalling as soon as it has all the data channels, which can be before they have opened
 		// here: once the authenticated answer is in, signalling is done with, and kHandshakeTimeoutUs covers the rest
 		c.ws->onClosed([this, q, id] {
 			netmike::post(q, [this, id] {
-				if (auto* cur = find(id); cur && cur->state != SlotState::Connected && cur->expect != Connection::Expect::Nothing)
+				if (auto const cur = find(id); cur && cur->state != SlotState::Connected && cur->expect != Connection::Expect::Nothing)
 					fail(*cur, "signalling connection closed", kRetryUs);
 			});
 		});
 		c.ws->open("wss://" + where + kWebSocketPath);
+		return true;
 	}
 
 	void wsOpen(Connection& c) {
-		log("Slot " + std::to_string(c.slot + 1) + ": signalling open, waiting for challenge");
+		log(title(c) + ": signalling open, waiting for challenge");
 		c.state = SlotState::Authenticating;
 	}
 
@@ -477,14 +533,14 @@ struct Hub::Impl {
 		if (c.ws) c.ws->send(j.dump());
 	}
 
-	void signal(Connection& c, std::string const& text) {
+	void signal(std::shared_ptr<Connection> const& conn, std::string const& text) {
+		Connection& c = *conn;
 		json j = json::parse(text, nullptr, false);
 		if (j.is_discarded() || !j.is_object()) return fail(c, "malformed signalling message", kRetryUs);
 		std::string type = getString(j, "t").value_or("");
-		std::string slotName = "Slot " + std::to_string(c.slot + 1);
 		if (type == "error") {
 			c.spoke = true;  // A Net Mike refusing (busy, or another pairing code) is still a Net Mike
-			std::string msg = getString(j, "message").value_or("unspecified");
+			std::string msg = foreign(getString(j, "message").value_or("unspecified"));
 			return fail(c, "phone refused: " + msg, msg == "authentication failed" ? kAuthRetryUs : kRetryUs);
 		}
 		using Expect = Connection::Expect;
@@ -497,12 +553,13 @@ struct Hub::Impl {
 			c.hubNonce = randomNonce();
 			sendSignal(c, {{"t", "auth"}, {"nonce", c.hubNonce}, {"mac", mac(opt.pairingCode, "hub-auth", {c.phoneNonce, c.hubNonce})}});
 			c.expect = Expect::AuthOk;
-			log(slotName + ": challenge received, proof sent");
+			log(title(c) + ": challenge received, proof sent");
 		} else if (type == "auth-ok" && c.expect == Expect::AuthOk) {
 			auto m = getString(j, "mac");
 			if (!m || !macEqual(*m, mac(opt.pairingCode, "phone-auth", {c.phoneNonce, c.hubNonce})))
 				return fail(c, "phone failed authentication (different pairing code?)", kAuthRetryUs);
-			log(slotName + ": phone authenticated, creating peer connection");
+			if (!takeSlot(conn)) return fail(c, "no free slot any more", 0);
+			log(title(c) + ": phone " + endpoint(c.host, c.port) + " authenticated, creating peer connection");
 			c.state = SlotState::Negotiating;
 			c.expect = Expect::Answer;
 			startPeerConnection(c);
@@ -512,14 +569,14 @@ struct Hub::Impl {
 			if (!sdp || !m || !macEqual(*m, mac(opt.pairingCode, "answer", {c.phoneNonce, c.hubNonce, *sdp})))
 				return fail(c, "answer failed authentication", kAuthRetryUs);
 			c.expect = Expect::Nothing;
-			log(slotName + ": authenticated answer received");
+			log(title(c) + ": authenticated answer received");
 			try {
-				c.pc->setRemoteDescription(rtc::Description(*sdp, "answer"));
+				c.pc->setRemoteDescription(rtc::Description(usableCandidatesOnly(*sdp, c.host), "answer"));
 			} catch (std::exception const& e) {
 				return fail(c, std::string("bad answer: ") + e.what(), kRetryUs);
 			}
 		} else {
-			fail(c, "unexpected signalling message \"" + type + "\"", kRetryUs);
+			fail(c, "unexpected signalling message \"" + foreign(type) + "\"", kRetryUs);
 		}
 	}
 
@@ -531,11 +588,11 @@ struct Hub::Impl {
 		std::weak_ptr<Queue> q = queue;
 		auto id = c.id;
 		c.pc->onStateChange([this, q, id](rtc::PeerConnection::State s) {
-			netmike::post(q, [this, id, s] { if (auto* cur = find(id)) pcState(*cur, s); });
+			netmike::post(q, [this, id, s] { if (auto const cur = find(id)) pcState(*cur, s); });
 		});
 		c.pc->onGatheringStateChange([this, q, id](rtc::PeerConnection::GatheringState s) {
 			if (s == rtc::PeerConnection::GatheringState::Complete)
-				netmike::post(q, [this, id] { if (auto* cur = find(id)) sendOffer(*cur); });
+				netmike::post(q, [this, id] { if (auto const cur = find(id)) sendOffer(*cur); });
 		});
 		c.control = c.pc->createDataChannel(kControlLabel);  // Reliable, ordered
 		rtc::DataChannelInit pitchInit;
@@ -543,34 +600,34 @@ struct Hub::Impl {
 		pitchInit.reliability.maxRetransmits = 0;  // Late pitch data is useless; the next packet repeats it anyway
 		c.pitch = c.pc->createDataChannel(kPitchLabel, pitchInit);
 
-		c.control->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->controlOpen = true; maybeConnected(*cur); } }); });
+		c.control->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->controlOpen = true; maybeConnected(*cur); } }); });
 		c.control->onMessage([this, q, id](rtc::message_variant m) {
 			if (auto* text = std::get_if<std::string>(&m))
-				netmike::post(q, [this, id, s = std::move(*text)] { if (auto* cur = find(id)) control(*cur, s); });
+				netmike::post(q, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) control(*cur, s); });
 		});
-		c.control->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "control channel closed", kRetryUs); }); });
-		c.pitch->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->pitchOpen = true; maybeConnected(*cur); } }); });
+		c.control->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "control channel closed", kRetryUs); }); });
+		c.pitch->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->pitchOpen = true; maybeConnected(*cur); } }); });
 		c.pitch->onMessage([this, q, id](rtc::message_variant m) {
 			if (auto* bin = std::get_if<rtc::binary>(&m))
-				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto* cur = find(id)) pitch(*cur, b, at); });
+				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) pitch(*cur, b, at); });
 		});
-		c.pitch->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "pitch channel closed", kRetryUs); }); });
+		c.pitch->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "pitch channel closed", kRetryUs); }); });
 		c.audio = c.pc->createDataChannel(kAudioLabel, pitchInit);  // Unordered, no retransmits, like pitch
-		c.audio->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) { cur->audioOpen = true; maybeConnected(*cur); } }); });
+		c.audio->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->audioOpen = true; maybeConnected(*cur); } }); });
 		c.audio->onMessage([this, q, id](rtc::message_variant m) {
 			if (auto* bin = std::get_if<rtc::binary>(&m))
-				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto* cur = find(id)) audio(*cur, b, at); });
+				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) audio(*cur, b, at); });
 		});
-		c.audio->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto* cur = find(id)) fail(*cur, "audio channel closed", kRetryUs); }); });
+		c.audio->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "audio channel closed", kRetryUs); }); });
 		// Creating the channels starts negotiation; the offer is sent once candidate gathering completes.
 	}
 
 	void sendOffer(Connection& c) {
 		auto desc = c.pc->localDescription();
 		if (!desc) return fail(c, "no local description", kRetryUs);
-		std::string sdp = *desc;
+		std::string sdp = usableCandidatesOnly(*desc, c.host);
 		sendSignal(c, {{"t", "offer"}, {"sdp", sdp}, {"mac", mac(opt.pairingCode, "offer", {c.phoneNonce, c.hubNonce, sdp})}});
-		log("Slot " + std::to_string(c.slot + 1) + ": authenticated offer sent");
+		log(title(c) + ": authenticated offer sent");
 	}
 
 	void pcState(Connection& c, rtc::PeerConnection::State s) {
@@ -581,7 +638,7 @@ struct Hub::Impl {
 			rtc::Candidate local, rem;
 			std::string pair;
 			if (c.pc->getSelectedCandidatePair(&local, &rem)) pair = std::string(local) + "  <->  " + std::string(rem);
-			log("Slot " + std::to_string(c.slot + 1) + ": DTLS/ICE connected to " + remote + (pair.empty() ? "" : "; pair: " + pair));
+			log(title(c) + ": DTLS/ICE connected to " + remote + (pair.empty() ? "" : "; pair: " + pair));
 			c.pcConnected = true;
 			maybeConnected(c);
 		} else if (s == S::Disconnected || s == S::Failed || s == S::Closed) {
@@ -594,30 +651,31 @@ struct Hub::Impl {
 	void maybeConnected(Connection& c) {
 		if (c.state == SlotState::Connected || !c.pcConnected || !c.controlOpen || !c.pitchOpen || !c.audioOpen) return;
 		c.state = SlotState::Connected;
-		c.lastStatsUs = nowUs();
+		c.lastStatsUs = c.lastHeardUs = nowUs();
 		closeQuietly(c.ws);  // Signalling is done
-		log("Slot " + std::to_string(c.slot + 1) + ": connected; signalling closed");
+		log(title(c) + ": connected; signalling closed");
 		sendPing(c, nowUs());
-		if (slots[c.slot].mode != SendMode::Pitch) sendMode(c);  // Phones start in pitch mode
+		if (slots[*c.slot].mode != SendMode::Pitch) sendMode(c);  // Phones start in pitch mode
 	}
 
 	void control(Connection& c, std::string const& text) {
+		c.lastHeardUs = nowUs();
 		json j = json::parse(text, nullptr, false);
 		if (j.is_discarded() || !j.is_object()) return;
 		std::string type = getString(j, "t").value_or("");
 		if (type == "hello") {
 			std::string name = sanitiseName(getString(j, "name").value_or(""));
-			if (name.empty()) name = "Player " + std::to_string(c.slot + 1);
+			if (name.empty()) name = "Player " + std::to_string(*c.slot + 1);
 			std::string wanted = getString(j, "colour").value_or("");
 			c.colour = assignColour(c, wanted);
 			c.playerName = name;
-			setLatestColour(c.slot, c.colour);
+			setLatestColour(*c.slot, c.colour);
 			if (!c.joined) {
 				c.joined = true;
-				if (opt.onPlayer) opt.onPlayer(c.slot, c.playerName, true);
+				if (opt.onPlayer) opt.onPlayer(*c.slot, c.playerName, true);
 			}
-			log("Slot " + std::to_string(c.slot + 1) + ": hello from \"" + name + "\", colour " + c.colour
-			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for \"" + wanted + "\")" : "") + ", analyzer " + getString(j, "analyzer").value_or("?"));
+			log(title(c) + ": hello from \"" + name + "\", colour " + c.colour
+			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for \"" + foreign(wanted) + "\")" : "") + ", analyzer " + foreign(getString(j, "analyzer").value_or("?")));
 			c.phoneAnalyzer = parsePitchAnalyzer(getString(j, "analyzer").value_or("")).value_or(PitchAnalyzer::Performous);
 			// Which analyses it can run: older phones do not say, and run Performous' only
 			bool canRun = opt.analyzer == PitchAnalyzer::Performous;
@@ -625,18 +683,18 @@ struct Hub::Impl {
 				for (auto const& a: *list) if (a.is_string() && parsePitchAnalyzer(a.get<std::string>()) == opt.analyzer) canRun = true;
 			}
 			try {
-				if (c.control) c.control->send(json{{"t", "welcome"}, {"slot", c.slot + 1}, {"colour", c.colour}}.dump());
+				if (c.control) c.control->send(json{{"t", "welcome"}, {"slot", *c.slot + 1}, {"colour", c.colour}}.dump());
 				if (c.control && canRun && c.phoneAnalyzer != opt.analyzer) c.control->send(json{{"t", "analyzer"}, {"name", toString(opt.analyzer)}}.dump());
 			} catch (std::exception const& e) {
 				return fail(c, std::string("welcome failed: ") + e.what(), kRetryUs);
 			}
 			if (!canRun)
-				log("Slot " + std::to_string(c.slot + 1) + ": this phone cannot run " + toString(opt.analyzer) + " (an older app?); it sends "
+				log(title(c) + ": this phone cannot run " + toString(opt.analyzer) + " (an older app?); it sends "
 				  + toString(*c.phoneAnalyzer) + "'s pitch");
 		} else if (type == "pong") {
 			auto pid = getInt(j, "id");
 			auto t2 = getInt(j, "t2");
-			if (!pid || !t2) return;
+			if (!pid || !t2 || !isPlausibleTime(*t2)) return;
 			auto it = c.pings.find(*pid);
 			if (it == c.pings.end()) return;
 			std::int64_t t1 = it->second, t3 = nowUs();
@@ -651,7 +709,7 @@ struct Hub::Impl {
 		} else if (type == "state") {
 			if (auto a = parsePitchAnalyzer(getString(j, "analyzer").value_or("")); a && a != c.phoneAnalyzer) {
 				c.phoneAnalyzer = a;
-				log("Slot " + std::to_string(c.slot + 1) + ": phone runs pitch analysis " + toString(*a));
+				log(title(c) + ": phone runs pitch analysis " + toString(*a));
 			}
 			auto m = parseSendMode(getString(j, "mode").value_or(""));
 			auto mu = j.find("muted");
@@ -662,15 +720,15 @@ struct Hub::Impl {
 			c.muted = mu->get<bool>();
 			// Frames not sent in the meantime are not lost: restart the sequence checks when sending resumes
 			if (c.sendingPitch() && !wasPitch) c.haveSeq = false;
-			if (!c.sendingPitch()) setLatest(c.slot, std::nullopt);
+			if (!c.sendingPitch()) setLatest(*c.slot, std::nullopt);
 			if (!c.sendingAudio()) {
 				c.haveAudioSeq = false;
 				c.audioDb.reset();
 				if (wasAudio) flushAudio(c);
 			}
 			if (changed) {
-				log("Slot " + std::to_string(c.slot + 1) + ": phone is " + (c.muted ? std::string("muted") : std::string("sending ") + toString(*m))
-				  + (!c.muted && *m != slots[c.slot].mode ? std::string(" (asked for ") + toString(slots[c.slot].mode) + ")" : ""));
+				log(title(c) + ": phone is " + (c.muted ? std::string("muted") : std::string("sending ") + toString(*m))
+				  + (!c.muted && *m != slots[*c.slot].mode ? std::string(" (asked for ") + toString(slots[*c.slot].mode) + ")" : ""));
 			}
 		}
 	}
@@ -685,7 +743,7 @@ struct Hub::Impl {
 	void sendMode(Connection& c) {
 		if (!c.control) return;
 		try {
-			c.control->send(json{{"t", "mode"}, {"mode", toString(slots[c.slot].mode)}}.dump());
+			c.control->send(json{{"t", "mode"}, {"mode", toString(slots[*c.slot].mode)}}.dump());
 		} catch (std::exception const& e) {
 			fail(c, std::string("mode change failed: ") + e.what(), kRetryUs);
 		}
@@ -694,6 +752,7 @@ struct Hub::Impl {
 	// ---- Audio ----
 
 	void audio(Connection& c, rtc::binary const& bin, std::int64_t arrivalUs) {
+		c.lastHeardUs = std::max(c.lastHeardUs, arrivalUs);
 		std::uint32_t seq = 0;
 		std::int64_t captureUs = 0;
 		std::uint8_t const* opus = nullptr;
@@ -795,6 +854,7 @@ struct Hub::Impl {
 	}
 
 	void pitch(Connection& c, rtc::binary const& bin, std::int64_t arrivalUs) {
+		c.lastHeardUs = std::max(c.lastHeardUs, arrivalUs);
 		std::uint32_t firstSeq = 0;
 		std::vector<PitchFrame> frames;
 		if (!decodePitchPacket(bin.data(), bin.size(), firstSeq, frames)) {
@@ -813,15 +873,18 @@ struct Hub::Impl {
 			++c.frames;
 			PitchFrame const& f = frames[i];
 			// Until the first pong arrives there is no clock offset: place the frame at its arrival time.
-			std::int64_t hubUs = c.offsetUs ? f.captureUs - *c.offsetUs : arrivalUs;
-			if (c.offsetUs) {
+			// Nothing is sung after it arrives: a time that says so (clocks a little apart, or a phone that is wrong) is the
+			// arrival time too, else a note would seem current for longer than it is.
+			bool const timed = c.offsetUs && isPlausibleTime(f.captureUs);
+			std::int64_t const hubUs = timed ? std::clamp(f.captureUs - *c.offsetUs, arrivalUs - kHistoryUs, arrivalUs) : arrivalUs;
+			if (timed) {
 				double age = static_cast<double>(arrivalUs - hubUs) / 1000.0;
 				c.ageMs = c.ageMs ? 0.95 * *c.ageMs + 0.05 * age : age;
 			}
 			c.history.push_back(PitchPoint{hubUs, f.freq, f.stableDb});
 		}
-		if (!c.history.empty() && c.sendingPitch()) setLatest(c.slot, c.history.back());
-		while (!c.history.empty() && c.history.front().hubUs < arrivalUs - kHistoryUs) c.history.pop_front();
+		if (!c.history.empty() && c.sendingPitch()) setLatest(*c.slot, c.history.back());
+		while (!c.history.empty() && (c.history.size() > kMaxHistory || c.history.front().hubUs < arrivalUs - kHistoryUs)) c.history.pop_front();
 	}
 
 	void logStats(Connection& c, std::int64_t now) {
@@ -829,7 +892,7 @@ struct Hub::Impl {
 		std::ostringstream oss;
 		oss.setf(std::ios::fixed);
 		oss.precision(1);
-		oss << "Slot " << c.slot + 1 << " stats: frames " << c.frames << ", lost " << c.lost;
+		oss << title(c) << " stats: frames " << c.frames << ", lost " << c.lost;
 		if (c.rttUs) oss << ", rtt " << static_cast<double>(*c.rttUs) / 1000.0 << " ms";
 		if (c.offsetUs) oss << ", clock offset " << static_cast<double>(*c.offsetUs) / 1000.0 << " ms";
 		if (c.ageMs) oss << ", frame age " << *c.ageMs << " ms";
@@ -846,25 +909,29 @@ struct Hub::Impl {
 		closeQuietly(c.ws);
 	}
 
-	/// Ends a connection, frees its slot and schedules the peer's next attempt.
+	/// Ends a connection, frees its slot and schedules the peer's next attempt. retryUs: 0 if the phone did nothing
+	/// wrong, and the hub has no slot for it.
 	void fail(Connection& c, std::string const& reason, std::int64_t retryUs) {
-		std::shared_ptr<Connection> keep = connections[c.id];  // c must outlive this function
-		log("Slot " + std::to_string(c.slot + 1) + ": " + (c.state == SlotState::Connected ? "disconnected: " : "failed: ") + reason);
+		auto const keep = find(c.id);  // c must outlive this function
+		if (!keep) return;             // Ended already
+		log(title(c) + ": " + (c.state == SlotState::Connected ? "disconnected: " : "failed: ") + reason);
 		teardown(c);
 		left(c);
 		flushAudio(c);
-		if (slots[c.slot].conn.get() == &c) {
-			slots[c.slot].conn.reset();
-			slots[c.slot].lastError = reason;
-			setLatest(c.slot, std::nullopt);
-			setLatestColour(c.slot, "");
+		if (c.slot) {
+			slots[*c.slot].conn.reset();
+			slots[*c.slot].lastError = reason;
+			setLatest(*c.slot, std::nullopt);
+			setLatestColour(*c.slot, "");
+		} else {
+			setFreeSlotError(reason);
 		}
 		auto p = peers.find(c.peerKey);
 		if (p != peers.end()) {
 			p->second.connection.reset();
 			p->second.nextAttemptUs = nowUs() + retryUs;
 			// A scanned address whose open port did not answer as a Net Mike: something else listens there
-			bool const notNetMike = p->second.scanned && !c.spoke;
+			bool const notNetMike = p->second.scanned && !c.spoke && retryUs > 0;
 			if (notNetMike) {
 				std::string const ep = endpoint(c.host, c.port);
 				scanIgnored[ep] = nowUs() + kScanIgnoreUs;
@@ -888,17 +955,24 @@ struct Hub::Impl {
 		else v.discovery = browser ? browser->error() : "mDNS off";
 		if (scanRunning) v.discovery += "; fallback network scan running";
 		else if (lastScanEndUs) v.discovery += "; fallback network scan found " + std::to_string(lastScanFound) + ", " + std::to_string((now - lastScanEndUs) / 1'000'000) + " s ago";
+		// Attempts have no slot yet: the free slots show them, as far as they go
+		auto attempt = connections.cbegin();
 		for (std::size_t i = 0; i < slotCount; ++i) {
 			SlotView s;
 			s.index = i;
 			Slot const& slot = slots[i];
 			s.requested = slot.mode;
-			if (!slot.conn) {
+			std::shared_ptr<Connection> shown = slot.conn;
+			while (!shown && attempt != connections.cend()) {
+				if (!attempt->second->slot) shown = attempt->second;
+				++attempt;
+			}
+			if (!shown) {
 				s.status = slot.lastError.empty() ? "Waiting for a Net Mike" : "Waiting for a Net Mike (last: " + slot.lastError + ")";
 				v.slots.push_back(std::move(s));
 				continue;
 			}
-			Connection const& c = *slot.conn;
+			Connection const& c = *shown;
 			s.state = c.state;
 			s.address = endpoint(c.host, c.port);
 			switch (c.state) {
@@ -937,12 +1011,11 @@ Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
 	for (auto const& [host, port]: s.opt.manualPeers) s.peerFound(ServiceInfo{"", host, port}, true);
 	if (s.opt.mdns) {
 		std::weak_ptr<Queue> q = s.queue;
-		Impl* impl = &s;
 		s.browser = std::make_unique<Browser>(
-		  [impl, q](bool added, ServiceInfo const& info) {
-			post(q, [impl, added, info] { added ? impl->peerFound(info, false) : impl->peerLost(info.name); });
+		  [&s, q](bool added, ServiceInfo const& info) {
+			post(q, [&s, added, info] { added ? s.peerFound(info, false) : s.peerLost(info.name); });
 		  },
-		  [impl, q](std::string const& line) { post(q, [impl, line] { impl->log("mDNS: " + line); }); });
+		  [&s, q](std::string const& line) { post(q, [&s, line] { s.log("mDNS: " + sanitiseName(line, 300)); }); });
 		if (!s.browser->available()) s.log("mDNS unavailable: " + s.browser->error());
 	}
 	s.publish(nowUs());
@@ -964,23 +1037,23 @@ Hub::~Hub() {
 }
 
 void Hub::setSlotCount(std::size_t count) {
-	Impl* impl = self.get();
-	self->post([impl, count] { impl->setSlotCount(count); });
+	Impl& s = *self;
+	s.post([&s, count] { s.setSlotCount(count); });
 }
 
 void Hub::setReservedColours(std::vector<std::uint32_t> colours) {
-	Impl* impl = self.get();
-	self->post([impl, colours = std::move(colours)]() mutable { impl->opt.reservedColours = std::move(colours); });
+	Impl& s = *self;
+	s.post([&s, colours = std::move(colours)]() mutable { s.opt.reservedColours = std::move(colours); });
 }
 
 void Hub::scanNow() {
-	Impl* impl = self.get();
-	self->post([impl] { impl->scanNow(); });
+	Impl& s = *self;
+	s.post([&s] { s.scanNow(); });
 }
 
 void Hub::setMode(std::size_t slot, SendMode mode) {
-	Impl* impl = self.get();
-	self->post([impl, slot, mode] { impl->setMode(slot, mode); });
+	Impl& s = *self;
+	s.post([&s, slot, mode] { s.setMode(slot, mode); });
 }
 
 void Hub::mixAudio(float* out, std::size_t frames) {

@@ -158,11 +158,11 @@ netmike_hub* NETMIKE_CALL netmike_create(char const* pairing_code, int32_t analy
 				peer.erase(peer.find_last_not_of(' ') + 1);
 				if (!peer.empty()) options.manualPeers.push_back(parsePeer(peer));
 			}
-			options.log = [p = h.get()](std::string const& line) {
+			options.log = [&owner = *h](std::string const& line) {
 				if (line.empty()) return;  // netmike_next_log() returning 0 means there is none
-				std::lock_guard<std::mutex> l(p->logMutex);
-				if (p->log.size() >= kMaxLogLines) p->log.pop_front();
-				p->log.push_back(line);
+				std::lock_guard<std::mutex> l(owner.logMutex);
+				if (owner.log.size() >= kMaxLogLines) owner.log.pop_front();
+				owner.log.push_back(line);
 			};
 
 			{

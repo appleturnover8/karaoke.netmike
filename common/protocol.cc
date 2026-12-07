@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -232,9 +233,9 @@ std::string pairingUri(PairingInfo const& info) {
 	return uri;
 }
 
-std::optional<PairingInfo> parsePairing(std::string_view text, std::string* error) {
+std::optional<PairingInfo> parsePairing(std::string_view text, std::string& error) {
 	auto fail = [&](char const* why) -> std::optional<PairingInfo> {
-		if (error) *error = why;
+		error = why;
 		return std::nullopt;
 	};
 	auto first = text.find_first_not_of(" \t\r\n");
@@ -276,6 +277,11 @@ std::optional<PairingInfo> parsePairing(std::string_view text, std::string* erro
 	}
 	if (!haveVersion || !haveCode) return fail("incomplete Net Mike QR code");
 	return info;
+}
+
+std::optional<PairingInfo> parsePairing(std::string_view text) {
+	std::string error;
+	return parsePairing(text, error);
 }
 
 std::string randomNonce() {
@@ -337,6 +343,29 @@ std::string hostOf(std::string const& address) {
 	// More than one colon without brackets: a bare IPv6 address
 	if (colon == std::string::npos || address.find(':') != colon) return address;
 	return address.substr(0, colon);
+}
+
+std::string usableCandidatesOnly(std::string const& sdp, std::string const& signallingHost) {
+	auto isIpv6 = [](std::string const& host) {
+		// An IPv4 peer of a dual-stack socket can show up as ::ffff:1.2.3.4
+		return host.find(':') != std::string::npos && host.find('.') == std::string::npos;
+	};
+	constexpr std::string_view prefix = "a=candidate:";
+	std::string out;
+	for (std::size_t pos = 0; pos < sdp.size();) {
+		std::size_t const eol = sdp.find('\n', pos);
+		std::string const line = sdp.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos + 1);
+		pos += line.size();
+		if (line.compare(0, prefix.size(), prefix) == 0) {
+			// a=candidate:<foundation> <component> <transport> <priority> <address> <port> typ ...
+			std::istringstream fields(line);
+			std::string skipped, address;
+			fields >> skipped >> skipped >> skipped >> skipped >> address;
+			if (!isLocalAddress(address) || isIpv6(address) != isIpv6(signallingHost)) continue;
+		}
+		out += line;
+	}
+	return out;
 }
 
 std::vector<std::byte> encodePitchPacket(std::uint32_t firstSeq, PitchFrame const* frames, std::size_t count) {

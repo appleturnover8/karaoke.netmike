@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -41,6 +42,11 @@ char const* toString(PhoneStatus::State state) {
 namespace {
 	constexpr std::size_t kFramesPerPacket = 8;  // Each packet repeats the last 8 frames; sent every 2nd frame
 	constexpr std::size_t kMaxLogLines = 200;
+	// Connections that have not proved that they know the pairing code: anyone on the network can make them, so there
+	// are only so many, for only so long, and none keeps a hub from connecting
+	constexpr std::size_t kMaxVisitors = 8;
+	constexpr std::int64_t kHandshakeLimitUs = 10'000'000;  // To prove it; and then, to open the data channels
+	constexpr auto kCrowdedDelay = 50ms;  // Between accepting connections while there are too many
 
 	/// Linear interpolation between sample rates, for the 44.1 kHz microphones some phones have: Opus takes 48 kHz.
 	/// Only ever upsamples here, so it needs no anti-aliasing filter; plenty for speech.
@@ -58,10 +64,17 @@ namespace {
 		}
 	};
 
+	struct OpusEncoderDeleter { void operator()(OpusEncoder* e) const { opus_encoder_destroy(e); } };
+
 	std::optional<std::string> getString(json const& j, char const* key) {
 		auto it = j.find(key);
 		if (it == j.end() || !it->is_string()) return std::nullopt;
 		return it->get<std::string>();
+	}
+	std::optional<std::int64_t> getInt(json const& j, char const* key) {
+		auto it = j.find(key);
+		if (it == j.end() || !it->is_number_integer()) return std::nullopt;
+		return it->get<std::int64_t>();
 	}
 
 	/// Runs callbacks' work on one thread, so no lock is held while calling into libdatachannel; also runs a
@@ -125,7 +138,14 @@ namespace {
 }
 
 struct PhoneSession::Impl {
-	enum class Expect { Auth, Offer, Nothing };
+	enum class Expect { Offer, Nothing };
+	/// A signalling connection that has not proved that it knows the pairing code (yet)
+	struct Visitor {
+		std::shared_ptr<rtc::WebSocket> sock;
+		std::string remote;
+		std::int64_t sinceUs = 0;
+		std::string nonce;  ///< Of the challenge sent to it; empty until then
+	};
 
 	PhoneOptions opt;
 	// Status and log, shared with any thread
@@ -142,14 +162,16 @@ struct PhoneSession::Impl {
 	Worker worker;
 	std::unique_ptr<rtc::WebSocketServer> server;
 	std::unique_ptr<Publisher> publisher;
-	std::vector<std::shared_ptr<rtc::WebSocket>> pending;
-	std::shared_ptr<rtc::WebSocket> ws;
+	std::mutex visitorsMutex;  // The server's thread adds them
+	std::vector<Visitor> visitors;
+	std::shared_ptr<rtc::WebSocket> ws;  // Of the hub that has proved itself, until the data channels are open
+	std::int64_t claimedUs = 0;          // When it did
 	std::shared_ptr<rtc::PeerConnection> pc;
 	std::shared_ptr<rtc::DataChannel> control;
 	std::mutex channelMutex;
 	std::shared_ptr<rtc::DataChannel> pitchChannel, audioChannel;
-	std::string phoneNonce, hubNonce;
-	Expect expect = Expect::Auth;
+	std::string phoneNonce, hubNonce, hubHost;
+	Expect expect = Expect::Offer;
 	// Audio, capture thread only. Performous' and USDX's analyses are fed all the time, so that switching needs no new
 	// audio first. Vocaluxe's only while the hub wants it (its resampling to 44.1 kHz costs as much as its analysis):
 	// it starts afresh when switched to, and has a first result 2048 samples (46 ms) later.
@@ -162,7 +184,7 @@ struct PhoneSession::Impl {
 	std::size_t inHop = 0;         // Samples fed since the last frame
 	std::deque<PitchFrame> recent;
 	std::uint32_t seq = 0;
-	OpusEncoder* encoder = nullptr;
+	std::unique_ptr<OpusEncoder, OpusEncoderDeleter> encoder;
 	Resampler resampler;
 	std::vector<float> audioFrame = std::vector<float>(kAudioFrameSamples);
 	std::size_t audioFill = 0;     // Samples in audioFrame
@@ -177,15 +199,14 @@ struct PhoneSession::Impl {
 		st.muted = opt.muted;
 		resampler.step = opt.sampleRate / kAudioRate;
 		int err = OPUS_OK;
-		encoder = opus_encoder_create(kAudioRate, 1, OPUS_APPLICATION_VOIP, &err);
+		encoder.reset(opus_encoder_create(kAudioRate, 1, OPUS_APPLICATION_VOIP, &err));
 		if (err != OPUS_OK || !encoder) throw std::runtime_error(std::string("Opus encoder: ") + opus_strerror(err));
-		opus_encoder_ctl(encoder, OPUS_SET_BITRATE(32000));
+		opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(32000));
 		// Each packet also carries a coarse copy of the previous frame, so a single lost packet can be recovered
-		opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1));
-		opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(10));
-		worker.setTick(500ms, [this] { checkHubAlive(); });
+		opus_encoder_ctl(encoder.get(), OPUS_SET_INBAND_FEC(1));
+		opus_encoder_ctl(encoder.get(), OPUS_SET_PACKET_LOSS_PERC(10));
+		worker.setTick(500ms, [this] { checkTimeouts(); });
 	}
-	~Impl() { opus_encoder_destroy(encoder); }
 	Impl(Impl const&) = delete;
 	Impl& operator=(Impl const&) = delete;
 
@@ -215,15 +236,48 @@ struct PhoneSession::Impl {
 
 	// ---- Signalling (callbacks register at once, work goes to the worker) ----
 
+	/// Takes a visitor off the list: the one with this connection, if it still is one
+	std::optional<Visitor> takeVisitor(std::shared_ptr<rtc::WebSocket> const& sock) {
+		std::lock_guard<std::mutex> l(visitorsMutex);
+		auto it = std::find_if(visitors.begin(), visitors.end(), [&](Visitor const& v) { return v.sock == sock; });
+		if (it == visitors.end()) return std::nullopt;
+		Visitor v = std::move(*it);
+		visitors.erase(it);
+		return v;
+	}
+	/// Takes the one to give up for a new one: the oldest from the address with the most, so that one device making
+	/// many connections crowds out its own and not a hub's. visitorsMutex must be held, and there must be one.
+	Visitor takeMostCrowding() {
+		std::map<std::string, std::size_t> perHost;
+		for (Visitor const& v: visitors) ++perHost[hostOf(v.remote)];
+		auto it = std::max_element(visitors.begin(), visitors.end(), [&](Visitor const& a, Visitor const& b) {
+			return perHost[hostOf(a.remote)] < perHost[hostOf(b.remote)];  // The first of equals: the oldest
+		});
+		Visitor v = std::move(*it);
+		visitors.erase(it);
+		return v;
+	}
+	static void dismiss(Visitor const& v) {
+		v.sock->resetCallbacks();
+		v.sock->forceClose();  // Not close(): that waits for the other side
+	}
+
+	/// On the server's thread
 	void newClient(std::shared_ptr<rtc::WebSocket> sock) {
 		std::string remote = sock->remoteAddress().value_or("?");
 		if (!isLocalAddress(hostOf(remote))) {
 			log("Rejected " + remote + ": not a local network address");
-			sock->close();
+			sock->forceClose();
 			return;
 		}
+		std::optional<Visitor> crowdedOut;
+		{
+			std::lock_guard<std::mutex> l(visitorsMutex);
+			if (visitors.size() >= kMaxVisitors) crowdedOut = takeMostCrowding();
+			visitors.push_back(Visitor{sock, remote, nowUs(), ""});
+		}
 		std::weak_ptr<rtc::WebSocket> w = sock;
-		sock->onOpen([this, w, remote] { worker.post([this, w, remote] { if (auto s = w.lock()) opened(s, remote); }); });
+		sock->onOpen([this, w] { worker.post([this, w] { if (auto s = w.lock()) opened(s); }); });
 		sock->onMessage([this, w](rtc::message_variant m) {
 			if (auto* text = std::get_if<std::string>(&m))
 				worker.post([this, w, t = std::move(*text)] { if (auto s = w.lock()) signal(s, t); });
@@ -231,61 +285,106 @@ struct PhoneSession::Impl {
 		sock->onClosed([this, w] {
 			worker.post([this, w] {
 				auto s = w.lock();
-				pending.erase(std::remove(pending.begin(), pending.end(), s), pending.end());
-				if (s && s == ws && !pc) endSession("signalling closed", true);
+				if (!s) return;
+				takeVisitor(s);
+				if (s == ws && !pc) endSession("signalling closed", true);
 			});
 		});
-		worker.post([this, sock] { pending.push_back(sock); });  // Keep it alive until it opens or closes
+		if (crowdedOut) {
+			dismiss(*crowdedOut);
+			// Sockets are closed on another thread. Without this, connections could come in faster than that, until the
+			// process has no file descriptors left, at which libdatachannel's server stops for good.
+			std::this_thread::sleep_for(kCrowdedDelay);
+		}
 	}
 
-	void opened(std::shared_ptr<rtc::WebSocket> sock, std::string const& remote) {
-		pending.erase(std::remove(pending.begin(), pending.end(), sock), pending.end());
+	void refuse(std::shared_ptr<rtc::WebSocket> const& sock, char const* message) {
+		sock->resetCallbacks();
+		sock->send(json{{"t", "error"}, {"message", message}}.dump());
+		sock->close();
+	}
+
+	void opened(std::shared_ptr<rtc::WebSocket> const& sock) {
+		std::string nonce, remote;
 		if (ws || pc) {
-			log("Refused " + remote + ": already connected to a hub");
-			sock->send(json{{"t", "error"}, {"message", "busy"}}.dump());
-			sock->close();
+			if (auto v = takeVisitor(sock)) {
+				log("Refused " + v->remote + ": already connected to a hub");
+				refuse(sock, "busy");
+			}
 			return;
 		}
+		{
+			std::lock_guard<std::mutex> l(visitorsMutex);
+			auto it = std::find_if(visitors.begin(), visitors.end(), [&](Visitor const& v) { return v.sock == sock; });
+			if (it == visitors.end()) return;
+			it->nonce = nonce = randomNonce();
+			remote = it->remote;
+		}
 		log("Hub connecting from " + remote);
-		ws = sock;
-		phoneNonce = randomNonce();
-		expect = Expect::Auth;
+		sock->send(json{{"t", "challenge"}, {"v", kProtocolVersion}, {"nonce", nonce}}.dump());
+	}
+
+	void signal(std::shared_ptr<rtc::WebSocket> const& sock, std::string const& text) {
+		if (sock == ws) return hubSignal(text);
+		// A visitor has one message to prove itself with; whatever it sends, it is none after this
+		if (auto v = takeVisitor(sock)) visitorSignal(*v, text);
+	}
+
+	void visitorSignal(Visitor const& v, std::string const& text) {
+		auto turnAway = [&](std::string const& why) {
+			log("Refused " + v.remote + ": " + why);
+			if (ws || pc) return;  // The status is about the hub there is
+			std::lock_guard<std::mutex> l(statusMutex);
+			st.error = why;
+		};
+		json j = json::parse(text, nullptr, false);
+		if (v.nonce.empty() || j.is_discarded() || !j.is_object()) {
+			turnAway("malformed signalling message");
+			return dismiss(v);
+		}
+		if (std::string type = getString(j, "t").value_or(""); type != "auth") {
+			turnAway("unexpected signalling message \"" + sanitiseName(type) + "\"");
+			return dismiss(v);
+		}
+		auto nonce = getString(j, "nonce");
+		auto m = getString(j, "mac");
+		if (!nonce || nonce->size() != 64 || !m || !macEqual(*m, mac(opt.code, "hub-auth", {v.nonce, *nonce}))) {
+			turnAway("hub failed authentication (different pairing code?)");
+			return refuse(v.sock, "authentication failed");
+		}
+		if (ws || pc) {  // Another hub was quicker
+			log("Refused " + v.remote + ": already connected to a hub");
+			return refuse(v.sock, "busy");
+		}
+		ws = v.sock;
+		claimedUs = nowUs();
+		phoneNonce = v.nonce;
+		hubNonce = *nonce;
+		hubHost = hostOf(v.remote);
+		expect = Expect::Offer;
 		{
 			std::lock_guard<std::mutex> l(statusMutex);
 			st.state = PhoneStatus::State::Handshaking;
-			st.hub = remote;
+			st.hub = v.remote;
 			st.error.clear();
 		}
-		sock->send(json{{"t", "challenge"}, {"v", kProtocolVersion}, {"nonce", phoneNonce}}.dump());
+		log("Hub authenticated");
+		ws->send(json{{"t", "auth-ok"}, {"mac", mac(opt.code, "phone-auth", {phoneNonce, hubNonce})}}.dump());
 	}
 
-	void signal(std::shared_ptr<rtc::WebSocket> sock, std::string const& text) {
-		if (sock != ws) return;
+	void hubSignal(std::string const& text) {
 		json j = json::parse(text, nullptr, false);
 		if (j.is_discarded() || !j.is_object()) return endSession("malformed signalling message", true);
 		std::string type = getString(j, "t").value_or("");
-		if (type == "auth" && expect == Expect::Auth) {
-			auto nonce = getString(j, "nonce");
-			auto m = getString(j, "mac");
-			if (!nonce || nonce->size() != 64 || !m || !macEqual(*m, mac(opt.code, "hub-auth", {phoneNonce, *nonce}))) {
-				sock->send(json{{"t", "error"}, {"message", "authentication failed"}}.dump());
-				return endSession("hub failed authentication (different pairing code?)", true);
-			}
-			hubNonce = *nonce;
-			expect = Expect::Offer;
-			sock->send(json{{"t", "auth-ok"}, {"mac", mac(opt.code, "phone-auth", {phoneNonce, hubNonce})}}.dump());
-			log("Hub authenticated");
-		} else if (type == "offer" && expect == Expect::Offer) {
-			auto sdp = getString(j, "sdp");
-			auto m = getString(j, "mac");
-			if (!sdp || !m || !macEqual(*m, mac(opt.code, "offer", {phoneNonce, hubNonce, *sdp})))
-				return endSession("offer failed authentication", true);
-			expect = Expect::Nothing;
-			log("Authenticated offer received");
-			startPeerConnection(*sdp);
-		} else {
-			endSession("unexpected signalling message \"" + type + "\"", true);
-		}
+		if (type != "offer" || expect != Expect::Offer)
+			return endSession("unexpected signalling message \"" + sanitiseName(type) + "\"", true);
+		auto sdp = getString(j, "sdp");
+		auto m = getString(j, "mac");
+		if (!sdp || !m || !macEqual(*m, mac(opt.code, "offer", {phoneNonce, hubNonce, *sdp})))
+			return endSession("offer failed authentication", true);
+		expect = Expect::Nothing;
+		log("Authenticated offer received");
+		startPeerConnection(usableCandidatesOnly(*sdp, hubHost));
 	}
 
 	void startPeerConnection(std::string const& offer) {
@@ -311,7 +410,7 @@ struct PhoneSession::Impl {
 	void sendAnswer() {
 		auto desc = pc->localDescription();
 		if (!desc || !ws) return;
-		std::string sdp = *desc;
+		std::string sdp = usableCandidatesOnly(*desc, hubHost);
 		ws->send(json{{"t", "answer"}, {"sdp", sdp}, {"mac", mac(opt.code, "answer", {phoneNonce, hubNonce, sdp})}}.dump());
 		log("Authenticated answer sent");
 	}
@@ -339,19 +438,21 @@ struct PhoneSession::Impl {
 				std::string type = getString(j, "t").value_or("");
 				if (type == "ping") {
 					lastPingUs = nowUs();
+					auto id = getInt(j, "id");
+					if (!id) return;  // The hub matches a pong to its ping by the id: without one there is nothing to answer
 					// Reply here rather than via the worker: queueing delay would bias the hub's clock estimate
 					if (auto chan = w.lock())
-						chan->send(json{{"t", "pong"}, {"id", j.value("id", 0)}, {"t1", j.value("t1", std::int64_t{0})}, {"t2", nowUs()}}.dump());
+						chan->send(json{{"t", "pong"}, {"id", *id}, {"t1", getInt(j, "t1").value_or(0)}, {"t2", nowUs()}}.dump());
 				} else if (type == "welcome") {
-					int slot = j.value("slot", 0);
-					std::string colour = j.value("colour", std::string());
+					int slot = static_cast<int>(getInt(j, "slot").value_or(0));
+					std::string colour = getString(j, "colour").value_or("");
 					{
 						std::lock_guard<std::mutex> l(statusMutex);
 						st.slot = slot;
 						auto rgb = parseColour(colour);
 						st.colour = rgb ? formatColour(*rgb) : "";
 					}
-					log("Welcome: slot " + std::to_string(slot) + ", colour " + colour);
+					log("Welcome: slot " + std::to_string(slot) + ", colour " + sanitiseName(colour));
 				} else if (type == "mode") {
 					auto asked = parseSendMode(getString(j, "mode").value_or(""));
 					if (!asked) return;
@@ -365,7 +466,7 @@ struct PhoneSession::Impl {
 				} else if (type == "analyzer") {
 					auto asked = parsePitchAnalyzer(getString(j, "name").value_or(""));
 					if (!asked) {
-						log("The hub asked for an unknown pitch analysis \"" + getString(j, "name").value_or("") + "\"; keeping " + toString(analyzerKind.load()));
+						log("The hub asked for an unknown pitch analysis \"" + sanitiseName(getString(j, "name").value_or("")) + "\"; keeping " + toString(analyzerKind.load()));
 					} else {
 						PitchAnalyzer old = analyzerKind.exchange(*asked);
 						{
@@ -420,11 +521,28 @@ struct PhoneSession::Impl {
 		}
 	}
 
-	/// Worker tick. A hub that crashed, or a phone gone out of Wi-Fi range, closes nothing: without this the
-	/// connection would take ICE's timeouts (over 10 s) to fail, with the microphone on all the while.
-	void checkHubAlive() {
-		if (!pc || ws || !control) return;  // Streaming only: signalling has its own timeouts
-		std::int64_t silent = nowUs() - lastPingUs.load();
+	/// Worker tick. Nothing here waits for ever on the other side: it may be silent on purpose, have crashed, or be out
+	/// of Wi-Fi range, none of which closes anything.
+	void checkTimeouts() {
+		std::int64_t const now = nowUs();
+		std::vector<Visitor> overdue;
+		{
+			std::lock_guard<std::mutex> l(visitorsMutex);  // In order of arrival
+			auto const end = std::find_if(visitors.begin(), visitors.end(), [&](Visitor const& v) { return now - v.sinceUs <= kHandshakeLimitUs; });
+			overdue.assign(visitors.begin(), end);
+			visitors.erase(visitors.begin(), end);
+		}
+		for (Visitor const& v: overdue) {
+			log("Dropped " + v.remote + ": it connected, but did not authenticate");
+			dismiss(v);
+		}
+		if (ws) {
+			if (now - claimedUs > kHandshakeLimitUs) endSession("handshake timed out", true);
+			return;
+		}
+		if (!pc || !control) return;
+		// Streaming. ICE's own timeouts take over 10 s, with the microphone on all the while.
+		std::int64_t silent = now - lastPingUs.load();
 		if (silent > kHubSilenceLimitUs)
 			endSession("no word from the hub for " + std::to_string(silent / 1'000'000) + " s", true);
 	}
@@ -445,7 +563,7 @@ struct PhoneSession::Impl {
 		if (control) { control->resetCallbacks(); control->close(); control.reset(); }
 		if (pc) { pc->resetCallbacks(); pc->close(); pc.reset(); }
 		if (ws) { ws->resetCallbacks(); ws->close(); ws.reset(); }
-		expect = Expect::Auth;
+		expect = Expect::Offer;
 		std::lock_guard<std::mutex> l(statusMutex);
 		st.state = PhoneStatus::State::Listening;
 		st.hub.clear();
@@ -475,7 +593,7 @@ struct PhoneSession::Impl {
 	/// The level for the UI without the analyzer: the same peak-with-decay that Analyzer::getPeak() reports.
 	void measureLevel(float const* samples, std::size_t count) {
 		for (std::size_t i = 0; i < count; ++i) {
-			double p = double(samples[i]) * samples[i];
+			double p = static_cast<double>(samples[i]) * samples[i];
 			if (p > levelPeak) levelPeak = p; else levelPeak *= 0.999;
 		}
 		double db = levelPeak > 0.0 ? 10.0 * std::log10(levelPeak) : -200.0;
@@ -495,7 +613,7 @@ struct PhoneSession::Impl {
 			audioFrame[audioFill++] = v;
 			if (audioFill < audioFrame.size()) return;
 			audioFill = 0;
-			int bytes = opus_encode_float(encoder, audioFrame.data(), kAudioFrameSamples, opusBuf, static_cast<opus_int32>(sizeof opusBuf));
+			int bytes = opus_encode_float(encoder.get(), audioFrame.data(), kAudioFrameSamples, opusBuf, static_cast<opus_int32>(sizeof opusBuf));
 			if (bytes <= 0 || !dc || !dc->isOpen()) return;
 			// The frame ends at the input sample being consumed now; it began 20 ms earlier
 			auto endUs = lastSampleUs - static_cast<std::int64_t>(static_cast<double>(count - consumed) * usPerSample);
@@ -607,8 +725,7 @@ PhoneSession::PhoneSession(PhoneOptions options) {
 	cfg.maxMessageSize = kMaxSignallingMessage;
 	cfg.connectionTimeout = 10s;
 	s.server = std::make_unique<rtc::WebSocketServer>(cfg);  // Throws if the port is taken
-	Impl* impl = &s;
-	s.server->onClient([impl](std::shared_ptr<rtc::WebSocket> sock) { impl->newClient(sock); });
+	s.server->onClient([&s](std::shared_ptr<rtc::WebSocket> sock) { s.newClient(sock); });
 	{
 		std::lock_guard<std::mutex> l(s.statusMutex);
 		s.st.state = PhoneStatus::State::Listening;
@@ -618,7 +735,7 @@ PhoneSession::PhoneSession(PhoneOptions options) {
 	if (s.opt.advertise) {
 		s.publisher = std::make_unique<Publisher>(s.opt.serviceName, s.server->port());
 		if (s.publisher->available()) s.log("Advertising " + std::string(kServiceType) + " as \"" + s.opt.serviceName + "\"");
-		else { s.log("Not advertising: " + s.publisher->error()); s.publisher.reset(); }
+		else s.log("Not advertising: " + s.publisher->error());  // Kept: it starts once Avahi runs
 	}
 }
 
@@ -628,8 +745,9 @@ PhoneSession::~PhoneSession() {
 	if (s.server) s.server->stop();
 	s.worker.post([&s] {
 		s.endSession("stopped", false);
-		for (auto& sock: s.pending) { sock->resetCallbacks(); sock->close(); }
-		s.pending.clear();
+		std::lock_guard<std::mutex> l(s.visitorsMutex);  // The server has stopped, so there are no new ones
+		for (Impl::Visitor const& v: s.visitors) Impl::dismiss(v);
+		s.visitors.clear();
 	});
 	s.worker.stop();
 }

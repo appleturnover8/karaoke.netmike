@@ -68,9 +68,8 @@ class PitchDetector {
 	double m_step;                 // Input samples per output sample
 	double m_halfWidth = 0.0;      // Input samples on each side of an output that it is computed from
 	std::vector<float> m_kernel;   // The filter at kKernelSteps points per input sample, from 0 to m_halfWidth
-	std::vector<float> m_in;       // Input samples kept; m_in[0] is input sample number m_inBase
-	double m_inBase = 0.0;
-	double m_next = 0.0;           // Input sample number (fractional) of the next output sample
+	std::vector<float> m_in;       // Input samples kept
+	double m_next = 0.0;           // Where the next output sample falls in m_in: an index, with a fraction
 	std::vector<float> m_pending;  // 44.1 kHz samples, as Vocaluxe would read them, not yet given to PtAKF
 	std::unique_ptr<PtAKF> m_akf;
 	std::size_t m_buffered = 0;    // Samples in PtAKF's buffer: the same arithmetic as its RingBuffer

@@ -100,7 +100,7 @@ void PitchDetector::reset() {
 	m_next = 0.0;
 	m_pending.clear();
 	// The new one first: PtAKF frees its shared tables when the last one goes
-	m_akf.reset(new PtAKF(kStep));
+	m_akf = std::make_unique<PtAKF>(kStep);
 	m_akf->SetVolumeThreshold(kVolumeThreshold);
 	m_buffered = 0;
 }
