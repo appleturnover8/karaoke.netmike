@@ -1,0 +1,6 @@
+/* Only the C API is visible outside libnetmike.so: the C++ code and the libraries linked into it (libdatachannel,
+ * usrsctp, libjuice) must not clash with the game's own. */
+{
+	global: netmike_*;
+	local: *;
+};

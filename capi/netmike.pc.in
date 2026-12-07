@@ -1,0 +1,9 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=@CMAKE_INSTALL_FULL_LIBDIR@
+includedir=@CMAKE_INSTALL_FULL_INCLUDEDIR@
+
+Name: netmike
+Description: Phones as karaoke microphones: the Net Mike hub, as a C library
+Version: @NETMIKE_VERSION@
+Libs: -L${libdir} -lnetmike
+Cflags: -I${includedir}

@@ -4,7 +4,8 @@
 #
 #   cmake -S . -B build && cmake --build build -j --config Release
 #
-# On its own this builds the libraries, the console test hub (testhub) and the minimal example hub. Added to a game
+# On its own this builds the libraries, the C library (capi/), the console test hub (testhub) and the example hubs.
+# cmake --install installs the C library, for games not written in C++. Added to a game
 # with add_subdirectory() or FetchContent, it builds only the libraries the game links: netmike::hub (see
 # docs/API.md). The phone app (phoneapp/) is built with Gradle, which builds phoneapp/native with CMake itself.
 cmake_minimum_required(VERSION 3.28)  # FetchContent_Declare(EXCLUDE_FROM_ALL)
@@ -24,7 +25,8 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 option(NETMIKE_BUILD_TESTHUB "Build testhub, the console test hub (needs ncursesw and PortAudio)" ${PROJECT_IS_TOP_LEVEL})
-option(NETMIKE_BUILD_EXAMPLES "Build the example hub (examples/)" ${PROJECT_IS_TOP_LEVEL})
+option(NETMIKE_BUILD_EXAMPLES "Build the example hubs (examples/)" ${PROJECT_IS_TOP_LEVEL})
+option(NETMIKE_BUILD_CAPI "Build libnetmike, the hub as a shared library with a C API (capi/)" ${PROJECT_IS_TOP_LEVEL})
 # The phone side's libraries are only linked by the phone app, which builds them itself; building them here too
 # checks that they compile.
 option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone and its pitch analyses)" ${PROJECT_IS_TOP_LEVEL})
@@ -33,6 +35,9 @@ set(NETMIKE_BUILD_HUB ON)
 include(cmake/NetMikeDeps.cmake)
 include(cmake/NetMikeTargets.cmake)
 
+if(NETMIKE_BUILD_CAPI)
+	add_subdirectory(capi)
+endif()
 if(NETMIKE_BUILD_TESTHUB)
 	add_subdirectory(testhub)
 endif()

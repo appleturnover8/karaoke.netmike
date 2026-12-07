@@ -10,7 +10,7 @@ integration is in `integrations/performous/` and is described in [How Performous
 **Contents**
 
 1. [Concepts](#1-concepts)
-2. [Two ways to integrate](#2-two-ways-to-integrate)
+2. [Three ways to integrate](#2-three-ways-to-integrate)
 3. [Building the hub library](#3-building-the-hub-library)
 4. [A minimal hub](#4-a-minimal-hub)
 5. [What a game has to do](#5-what-a-game-has-to-do)
@@ -22,6 +22,7 @@ integration is in `integrations/performous/` and is described in [How Performous
 11. [Security](#11-security)
 12. [Limitations](#12-limitations)
 13. [Constants](#13-constants)
+14. [C API](#14-c-api)
 
 ---
 
@@ -61,19 +62,22 @@ Who connects to whom is the reverse of what one might expect:
 
 ---
 
-## 2. Two ways to integrate
+## 2. Three ways to integrate
 
-**A. Link the hub library (recommended).** The game links `netmike::hub` (C++17) and calls a handful of methods:
+**A. Link the hub library (recommended for C++).** The game links `netmike::hub` (C++17) and calls a handful of methods:
 create a `Hub`, tell it how many slots, read each slot's newest pitch in the scoring loop, and show the pairing code.
 Everything in section 8 is done for you. Sections 3 to 7 describe this route.
 
-**B. Implement the protocol yourself.** For a game not written in C or C++, or one that cannot take these
-dependencies. You need: an mDNS browser, a TLS WebSocket client, HMAC-SHA256, a WebRTC implementation with data
+**B. Call the hub library through its C API (recommended for other languages).** `libnetmike` is the same hub as a
+shared library with ten plain C functions, which Pascal, C#, Rust, Python and most other languages
+can call. [Section 14](#14-c-api) describes it; read section 5 too, for what a game has to do.
+
+**C. Implement the protocol yourself.** For a game that cannot take these dependencies. You need: an mDNS browser, a TLS WebSocket client, HMAC-SHA256, a WebRTC implementation with data
 channels (for example libdatachannel, Pion, aiortc or webrtc-rs), and Opus if you want audio mode. Section 8 is
 the complete specification, with test vectors in [8.15](#815-test-vectors). Test your hub against the real phone app,
 and compare it with `testhub` (section 10).
 
-Either way, the phone side is the Net Mike app in `phoneapp/`, unchanged.
+In every case, the phone side is the Net Mike app in `phoneapp/`, unchanged.
 
 ---
 
@@ -91,6 +95,7 @@ Either way, the phone side is the Net Mike app in `phoneapp/`, unchanged.
 | DNS-SD in `dnsapi.dll` | mDNS discovery (Windows 10 version 1809 or later). **NOT tested yet.** | Part of Windows; loaded at run time | On older Windows, no mDNS: the fallback network scan and `manualPeers` only |
 | `ws2_32`, `iphlpapi` | The fallback network scan (Windows) | Part of Windows | |
 | Threads | | `find_package(Threads)` | |
+| qrcodegen (C++) | The pairing QR code, in the C library ([14](#14-c-api)) and `testhub`. The C++ hub library does not need it. | pkg-config `qrcodegencpp` | Downloaded |
 
 Each download is a fixed release archive fetched over HTTPS, and its SHA-256 is checked before it is used (see
 `cmake/NetMikeDeps.cmake`, which records how each hash was verified). `-DNETMIKE_ALLOW_DOWNLOADS=OFF` forbids
@@ -99,6 +104,8 @@ downloads. Verified archives are kept in `NETMIKE_DOWNLOAD_DIR` (default `<build
 On Debian or Ubuntu, everything but libdatachannel is packaged:
 
     sudo apt install build-essential cmake pkg-config libssl-dev libopus-dev nlohmann-json3-dev libavahi-client-dev
+    # For the C library (capi/) as well:
+    sudo apt install libqrcodegencpp-dev
     # For testhub as well:
     sudo apt install libncurses-dev portaudio19-dev libqrcodegencpp-dev
 
@@ -107,7 +114,7 @@ CMake 3.28 or later is needed.
 ### Inside a game's CMake build
 
 The repository is a CMake project. Added to a game with `add_subdirectory()` or `FetchContent`, it builds only the
-libraries the hub needs (`netmike_common` and `netmike_hub`): no test hub, no example, no phone code.
+libraries the hub needs (`netmike_common` and `netmike_hub`): no C library, no test hub, no example, no phone code.
 
 ```cmake
 include(FetchContent)
@@ -136,7 +143,8 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 | `NETMIKE_DOWNLOAD_DIR` | `<build>/netmike-downloads` | Where verified archives are kept |
 | `NETMIKE_TLS` | `OpenSSL` (`MbedTLS` on Android) | The crypto library |
 | `NETMIKE_BUILD_TESTHUB` | ON on its own, OFF as a subproject | Build `testhub` (needs ncursesw, PortAudio and qrcodegen) |
-| `NETMIKE_BUILD_EXAMPLES` | ON on its own, OFF as a subproject | Build `minimal_hub` |
+| `NETMIKE_BUILD_EXAMPLES` | ON on its own, OFF as a subproject | Build `minimal_hub`, and `minimal_hub_c` if the C library is built |
+| `NETMIKE_BUILD_CAPI` | ON on its own, OFF as a subproject | Build `libnetmike`, the hub as a shared library with a C API (`netmike::c`, see [14](#14-c-api)) |
 | `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone` and its pitch analyses: `performous_analyzer`, `usdx_pitch`, `vocaluxe_pitch`) |
 
 ### Built on its own
@@ -144,7 +152,8 @@ target_link_libraries(mygame PRIVATE netmike::hub)
     cmake -S . -B build
     cmake --build build -j --config Release
 
-This builds `build/testhub/testhub`, `build/examples/minimal_hub` and every library.
+This builds `build/testhub/testhub`, `build/examples/minimal_hub`, `build/examples/minimal_hub_c`, the C library in
+`build/capi/`, and every other library. `cmake --install build` installs the C library only ([14.1](#141-building-and-installing)).
 
 ---
 
@@ -1022,10 +1031,13 @@ slots, Microphones > Pairing QR code shows the QR code again, and Audio switches
 Voice and turns the speakers on or off. Each box's `[ Pitch Data ]` / `[ Voice ]` button, or the slot's number key,
 switches that phone. The log has every handshake step, the clock estimates, and frame statistics every 5 seconds.
 
-### 10.3 minimal_hub
+### 10.3 minimal_hub and minimal_hub_c
 
 `build/examples/minimal_hub` prints the pairing code and URI, then each slot's note whenever one changes. It takes
 `--slots N`, `--code CODE` and `--peer HOST[:PORT]`.
+
+`build/examples/minimal_hub_c [performous|usdx|vocaluxe] [PEERS]` does the same through the C API, and draws the QR code
+in the terminal. It is the quickest way to try a phone with another game's pitch analysis.
 
 ### 10.4 Testing a hub of your own
 
@@ -1078,6 +1090,7 @@ there is a free slot, until the game makes a new code.
   itself: use `HubOptions::manualPeers`, or browse with Bonjour or DNS-SD and pass the results in. Windows
   (`DnsServiceBrowse`) and macOS (`dns_sd`) support is still to do.
 - **IPv4 only** from mDNS.
+- **The C API covers singing only**: no voice between songs (`setMode`, `mixAudio`), reserved colours or `scanNow()` yet.
 - **One pairing code per hub.** Better would be a separate key for each phone once paired.
 - **The app names Performous** in its texts ("Scan the pairing QR code that Performous shows", its About page). The
   hub name from the QR code is kept, but not shown yet.
@@ -1092,6 +1105,7 @@ there is a free slot, until the game makes a new code.
 
 | Constant | Value | Where |
 |---|---|---|
+| `NETMIKE_API_VERSION` | 1: the C API's version | `netmike.h` |
 | `kProtocolVersion` | 1 | `protocol.hh` |
 | `kServiceType` | `_netmike._tcp` | `protocol.hh` |
 | `kDefaultPort` | 47300 | `protocol.hh` |
@@ -1102,7 +1116,7 @@ there is a free slot, until the game makes a new code.
 | `kMaxFramesPerPacket` | 32 | `protocol.hh` |
 | `kAudioRate`, `kAudioFrameSamples` | 48000 Hz, 960 (20 ms) | `protocol.hh` |
 | `kMaxOpusPacket` | 1275 bytes | `protocol.hh` |
-| `Hub::kMaxSlots` | 11 | `hub.hh` |
+| `Hub::kMaxSlots`, `NETMIKE_MAX_SLOTS` | 11 | `hub.hh`, `netmike.h` |
 | `Hub::kDefaultColour` | `0x0000FF` | `hub.hh` |
 | `kMinColourDistance` | 0.1 (OKLab) | `colour_spacing.hh` |
 | Ping interval | 500 ms | `hub.cc` |
@@ -1115,3 +1129,86 @@ there is a free slot, until the game makes a new code.
 | Frames per pitch packet sent | 8, every 20 ms | `phone_session.cc` |
 | Opus bit rate | 32 kbit/s, FEC on, 10 % expected loss | `phone_session.cc` |
 | Freshness threshold in Performous | 250 ms | `integrations/performous/netmikes.cc` |
+
+---
+
+## 14. C API
+
+`libnetmike` is the hub library behind a plain C header, `capi/netmike.h`, for games not written in C++. It does what
+`netmike::Hub` does, and adds nothing but the pairing QR code. The header documents every function in full; this section
+is the overview. `examples/minimal_hub_c.c` is a complete program.
+
+### 14.1 Building and installing
+
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/where/you/want/it
+    cmake --build build -j --config Release
+    cmake --install build --config Release
+
+This installs `libnetmike.so` (macOS: `libnetmike.dylib`; Windows: `netmike.dll`), `netmike.h` and a pkg-config file, so
+a game's build finds it with `pkg-config --cflags --libs netmike`. Give the prefix when configuring, as here: the
+pkg-config file holds it. Add `-DNETMIKE_BUILD_TESTHUB=OFF` to build without ncurses and PortAudio.
+
+Libraries that had to be downloaded are linked into it; installed ones (OpenSSL, and Opus, Avahi and qrcodegen if found)
+stay shared, and have to be on the player's computer too. Only the `netmike_*` functions are visible from outside, so
+nothing in it can clash with the game's own libraries.
+
+Tested on Linux only so far. The Windows and macOS builds have never been tried.
+
+### 14.2 Functions
+
+| Function | C++ equivalent | What it does |
+|---|---|---|
+| `netmike_api_version()` | | The library's `NETMIKE_API_VERSION`. Check it once, at start. |
+| `netmike_create(code, analyzer, slots, flags, peers, error, error_size)` | `Hub(options)` | Starts a hub. `NULL` on failure, with the reason in `error`. A `NULL` code makes a new one. |
+| `netmike_destroy(hub)` | `~Hub()` | Stops it. After the last hub it also does the `rtc::Cleanup()` of [5.9](#59-shutting-down). |
+| `netmike_set_slots(hub, slots)` | `setSlotCount()` | How many phones to accept |
+| `netmike_latest_pitch(hub, slot, &pitch)` | `latestPitch()` | The newest pitch, for the scoring loop |
+| `netmike_slot_info(hub, slot, &info)` | `view()` | State, player name, colour, mute, pitch analysis, latency and a status line |
+| `netmike_pairing_code(hub, buffer, size)` | `formatPairingCode()` | The code, for reading and typing |
+| `netmike_pairing_uri(hub, hub_name, buffer, size)` | `pairingUri()` | What the QR code holds |
+| `netmike_pairing_qr(hub, hub_name, modules, size)` | | The QR code itself, one byte per square |
+| `netmike_next_log(hub, buffer, size)` | `HubOptions::log` | The next log line, until it returns 0 |
+
+### 14.3 Differences from the C++ API
+
+- **No callbacks.** The game polls instead, so none of its code ever runs on the hub's threads. A player has joined when
+  `netmike_slot.name` is no longer empty, and has left when it is empty again.
+- **Age, not a timestamp.** `netmike_pitch.age_us` is `nowUs() - hubUs`, so the game needs no common clock. The
+  250 ms rule of [5.4](#54-read-the-pitch-in-the-scoring-loop) is `age_us < 250000`.
+- **No exceptions** leave the library, and the caller owns every buffer. Functions that return a string return its whole
+  length, as `snprintf` does.
+- **Floating-point exceptions.** Free Pascal and Delphi programs normally run with these on, and C++ code does not expect
+  them. The library turns them off for its own threads and calls, and leaves the game's setting as it was.
+
+### 14.4 Calling it from another language
+
+The calling convention is C's (`cdecl`), and the structs have no padding: `netmike_pitch` is 16 bytes, `netmike_slot` 408.
+
+| C | Free Pascal | C# |
+|---|---|---|
+| `int32_t`, `uint32_t`, `int64_t` | `Int32`, `UInt32`, `Int64` | `int`, `uint`, `long` |
+| `float` | `Single` | `float` |
+| `netmike_hub*` | `Pointer` | `IntPtr` |
+| `char const*` (UTF-8, ends with a NUL) | `PAnsiChar` | `byte[]` |
+| `char*` with a size | `PAnsiChar` | `byte[]` |
+| `char name[128]` in a struct | `array[0..127] of AnsiChar` | `fixed byte name[128]` |
+
+### 14.5 Scoring as UltraStar Deluxe does
+
+With `NETMIKE_ANALYZER_USDX`, turn a fresh pitch with `freq > 0` into USDX's own values
+([5.4](#54-read-the-pitch-in-the-scoring-loop) explains them):
+
+```
+MaxVolume = 10 ^ (level_db / 20)
+ToneValid = min(MaxVolume * boost, 1) >= threshold      (boost: 1, 2, 4 or 8)
+ToneAbs   = round(12 * log2(freq / 440)) + 33
+Tone      = ToneAbs mod 12
+```
+
+An older phone app may not have USDX's analysis and goes on with Performous': `netmike_slot.analyzer` says which one it
+runs. `freq` is then any frequency, so `ToneAbs` can fall outside USDX's 0 to 48, and `level_db` is a different measure.
+
+### 14.6 Versions
+
+`NETMIKE_API_VERSION` changes when existing callers would break, and is the number in the name `libnetmike.so.1`. New
+functions do not change it. It is separate from Net Mike's version and from the wire protocol's.

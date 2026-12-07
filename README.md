@@ -18,8 +18,8 @@ Between songs the game can switch a Net Mike to audio, for chatting: the phone t
 instead of pitch, and the game plays it. The phone always shows what it is sending, and has a Mute button that only
 its user controls.
 
-Net Mike was written for Performous, and any karaoke game can use it: link the hub library, or implement the
-documented protocol in your own language.
+Net Mike was written for Performous, and any karaoke game can use it: link the hub library (C++), call it
+through its C API from another language, or implement the documented protocol yourself.
 
 <br clear="right">
 
@@ -58,11 +58,11 @@ documented protocol in your own language.
   encrypted WebRTC data channels            <====>  pitch frames, or voice between songs
 ```
 
-The full protocol, the C++ API and a step-by-step integration guide are in **[docs/API.md](docs/API.md)**.
+The full protocol, the C++ and C APIs and a step-by-step integration guide are in **[docs/API.md](docs/API.md)**.
 
 ## Try it
 
-Build the test hub and the example (Linux; the packages needed are listed in [docs/API.md](docs/API.md#3-building-the-hub-library)):
+Build the test hub, the examples and the libraries (Linux; the packages needed are listed in [docs/API.md](docs/API.md#3-building-the-hub-library)):
 
     cmake -S . -B build
     cmake --build build -j --config Release
@@ -98,17 +98,37 @@ if (auto p = hub.latestPitch(slot); p && netmike::nowUs() - p->hubUs < 250'000 &
 ```
 
 [docs/API.md](docs/API.md) covers the rest: the pairing code, colours, players joining and leaving, voice between
-songs, threading, and how Performous does it. For a game not written in C++, it specifies the wire protocol in full,
-with test vectors.
+songs, threading, and how Performous does it. It also specifies the wire protocol in full, with test vectors.
+
+### Games not written in C++
+
+`libnetmike` is the same hub as a shared library with a plain C API, [`capi/netmike.h`](capi/netmike.h), for Pascal
+(UltraStar Deluxe), C# (Vocaluxe) and anything else that can call a C function. Build and install it with:
+
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/where/you/want/it
+    cmake --build build -j --config Release
+    cmake --install build --config Release
+
+```c
+netmike_hub* hub = netmike_create(NULL, NETMIKE_ANALYZER_USDX, 4, 0, NULL, error, sizeof error);
+/* Show netmike_pairing_qr(hub, "My Karaoke", ...). Then, in the scoring loop: */
+netmike_pitch p;
+if (netmike_latest_pitch(hub, slot, &p) && p.age_us < 250000 && p.freq > 0)
+	score(slot, p.freq, p.level_db);
+```
+
+See [API.md, section 14](docs/API.md#14-c-api), and [`examples/minimal_hub_c.c`](examples/minimal_hub_c.c) for a complete
+program. The C API covers singing; voice between songs is only in the C++ one so far.
 
 ## What is here
 
 | Directory | What it is |
 |---|---|
 | [`hub/`](hub) | **The hub library** (`netmike::hub`): the game's side. Finds phones (and, as a last resort, scans for them: `network_scan.hh`), connects to them, and gives the game each phone's pitch. |
+| [`capi/`](capi) | `libnetmike`: the hub as a shared library with a C API, for games not written in C++ |
 | [`common/`](common) | The wire protocol, mDNS discovery, and the phone side of a connection |
 | [`testhub/`](testhub) | `testhub`, a console test hub with a live monitor, for trying phones without a game |
-| [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines) |
+| [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines), and `minimal_hub_c`, the same through the C API |
 | [`phoneapp/`](phoneapp) | The phone app: Kotlin Multiplatform with Compose |
 | [`analyzer/`](analyzer) | Performous' pitch analysis, which the phone runs |
 | [`usdx/`](usdx) | UltraStar Deluxe's pitch detection, ported to C++, which the phone runs when the game asks for it |

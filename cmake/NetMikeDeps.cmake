@@ -68,6 +68,7 @@ function(netmike_download name url sha256)
 		SYSTEM  # Third-party headers: our warning flags are not for them (installed packages get this already)
 		${ARGN}
 	)
+	set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # Linked into libnetmike.so (capi/); set for this function only
 	FetchContent_MakeAvailable(${name})
 endfunction()
 
@@ -168,9 +169,14 @@ if(NOT TARGET netmike::opus)
 		set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 		set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 		set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
-		netmike_download(opus
-			https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
-			65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1)
+		block()
+			# libdatachannel's build turns this on for everyone (a cache option), and Opus would follow it: a shared
+			# libopus in the build directory, which an installed libnetmike.so (capi/) could not find
+			set(BUILD_SHARED_LIBS OFF)
+			netmike_download(opus
+				https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+				65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1)
+		endblock()
 		set_target_properties(opus PROPERTIES POSITION_INDEPENDENT_CODE ON)  # Linked into the JNI shared library
 		if(NOT MSVC)
 			# Debug builds (Android Studio's default) get the release level, -O3: unoptimised Opus is too slow for a
@@ -208,5 +214,6 @@ function(netmike_add_qrcodegen)
 	add_library(netmike_qrcodegen STATIC "${src}/cpp/qrcodegen.cpp")
 	target_include_directories(netmike_qrcodegen SYSTEM PUBLIC "${src}/cpp")
 	target_compile_features(netmike_qrcodegen PUBLIC cxx_std_11)
+	set_target_properties(netmike_qrcodegen PROPERTIES POSITION_INDEPENDENT_CODE ON)  # Linked into libnetmike.so (capi/)
 	add_library(netmike::qrcodegen ALIAS netmike_qrcodegen)
 endfunction()
