@@ -21,7 +21,7 @@ const val DEFAULT_COLOUR = "blue"
 /** The offered colour with this id ("darkslategray"), if there is one. */
 fun micColour(id: String): MicColour? = MIC_COLOURS.firstOrNull { it.id == id }
 
-/** What to send Performous for the colour with this id: its "#rrggbb" (the default's for an unknown id). */
+/** What to send the hub for the colour with this id: its "#rrggbb" (the default's for an unknown id). */
 fun colourToSend(id: String): String = (micColour(id) ?: micColour(DEFAULT_COLOUR))?.hex ?: "#0000ff"
 
 /** "#rrggbb" (either case) as an opaque ARGB value, or null if [hex] is not that. */
@@ -30,10 +30,10 @@ fun colourArgb(hex: String): Long? {
     return hex.substring(1).toLongOrNull(16)?.let { 0xFF000000 or it }
 }
 
-/** "#rrggbb" for an ARGB (or RGB) value: how colours are sent to Performous. */
+/** "#rrggbb" for an ARGB (or RGB) value: how colours are sent to the hub. */
 fun colourHex(argb: Long): String = "#" + (argb and 0xFFFFFF).toString(16).padStart(6, '0')
 
-/** The offered colour that is exactly [hex] ("#rrggbb"), if there is one: for the colour Performous assigned. */
+/** The offered colour that is exactly [hex] ("#rrggbb"), if there is one: for the colour the hub assigned. */
 fun micColourOfHex(hex: String): MicColour? = colourArgb(hex)?.let { argb -> MIC_COLOURS.firstOrNull { it.argb == argb } }
 
 fun midiOf(freq: Float): Double = 69.0 + 12.0 * log2(freq / 440.0)

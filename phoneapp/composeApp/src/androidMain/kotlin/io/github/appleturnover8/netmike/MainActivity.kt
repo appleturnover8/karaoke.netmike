@@ -22,6 +22,12 @@ class MainActivity : ComponentActivity() {
         setContent { App(controller, onExit = ::exit) }
     }
 
+    /** Any touch or key: lights the screen if it was dimmed. The touch also does what it would do on a bright one. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        controller.userActive()
+    }
+
     /** Exit in the menu: disconnects, closes the app and takes it out of Recents, then ends the process. */
     private fun exit() {
         exiting = true

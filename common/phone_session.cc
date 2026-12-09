@@ -64,6 +64,7 @@ namespace {
 		}
 	};
 
+	constexpr int kBitrate = 32000, kHighBitrate = 96000;  // Of the voice, bit/s
 	struct OpusEncoderDeleter { void operator()(OpusEncoder* e) const { opus_encoder_destroy(e); } };
 
 	std::optional<std::string> getString(json const& j, char const* key) {
@@ -155,6 +156,7 @@ struct PhoneSession::Impl {
 	// What to send; written by the network threads and setMuted(), read by the capture thread
 	std::atomic<SendMode> mode{SendMode::Pitch};
 	std::atomic<bool> muted{false};
+	std::atomic<bool> highBitrate{false};
 	std::atomic<PitchAnalyzer> analyzerKind{PitchAnalyzer::Performous};  // Which pitch analysis the hub asked for
 	/// When the hub last pinged; written by libdatachannel's thread, read by the worker's tick
 	std::atomic<std::int64_t> lastPingUs{0};
@@ -186,6 +188,7 @@ struct PhoneSession::Impl {
 	std::uint32_t seq = 0;
 	std::unique_ptr<OpusEncoder, OpusEncoderDeleter> encoder;
 	Resampler resampler;
+	bool encoderHigh = false;      // Which of the two bit rates encoder is for
 	std::vector<float> audioFrame = std::vector<float>(kAudioFrameSamples);
 	std::size_t audioFill = 0;     // Samples in audioFrame
 	double levelPeak = 0.0;        // Peak power with decay, as the analyzer measures it, for voice mode
@@ -199,16 +202,26 @@ struct PhoneSession::Impl {
 		st.muted = opt.muted;
 		resampler.step = opt.sampleRate / kAudioRate;
 		int err = OPUS_OK;
-		encoder.reset(opus_encoder_create(kAudioRate, 1, OPUS_APPLICATION_VOIP, &err));
-		if (err != OPUS_OK || !encoder) throw std::runtime_error(std::string("Opus encoder: ") + opus_strerror(err));
-		opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(32000));
-		// Each packet also carries a coarse copy of the previous frame, so a single lost packet can be recovered
-		opus_encoder_ctl(encoder.get(), OPUS_SET_INBAND_FEC(1));
-		opus_encoder_ctl(encoder.get(), OPUS_SET_PACKET_LOSS_PERC(10));
+		encoder = makeEncoder(false, err);
+		if (!encoder) throw std::runtime_error(std::string("Opus encoder: ") + opus_strerror(err));
 		worker.setTick(500ms, [this] { checkTimeouts(); });
 	}
 	Impl(Impl const&) = delete;
 	Impl& operator=(Impl const&) = delete;
+
+	static std::unique_ptr<OpusEncoder, OpusEncoderDeleter> makeEncoder(bool high, int& err) {
+		std::unique_ptr<OpusEncoder, OpusEncoderDeleter> e(
+		  opus_encoder_create(kAudioRate, 1, high ? OPUS_APPLICATION_AUDIO : OPUS_APPLICATION_VOIP, &err));
+		if (err != OPUS_OK || !e) return nullptr;
+		opus_encoder_ctl(e.get(), OPUS_SET_BITRATE(high ? kHighBitrate : kBitrate));
+		if (!high) {
+			// Each packet also carries a coarse copy of the previous frame, so a single lost packet can be recovered. Not at
+			// the high bit rate: it would make Opus use its speech coder, which is what that is to get away from.
+			opus_encoder_ctl(e.get(), OPUS_SET_INBAND_FEC(1));
+			opus_encoder_ctl(e.get(), OPUS_SET_PACKET_LOSS_PERC(10));
+		}
+		return e;
+	}
 
 	void log(std::string msg) {
 		std::lock_guard<std::mutex> l(statusMutex);
@@ -462,7 +475,7 @@ struct PhoneSession::Impl {
 						st.mode = *asked;
 					}
 					if (auto chan = w.lock()) chan->send(stateMessage());  // Confirms even an unchanged mode
-					if (old != *asked) log(std::string("Performous asked for ") + toString(*asked) + ": " + sendingText());
+					if (old != *asked) log(std::string("The hub asked for ") + toString(*asked) + ": " + sendingText());
 				} else if (type == "analyzer") {
 					auto asked = parsePitchAnalyzer(getString(j, "name").value_or(""));
 					if (!asked) {
@@ -606,6 +619,12 @@ struct PhoneSession::Impl {
 	/// Resamples to 48 kHz, cuts 20 ms frames, encodes them with Opus and sends each as one packet.
 	void feedAudio(float const* samples, std::size_t count, std::int64_t lastSampleUs) {
 		double const usPerSample = 1e6 / opt.sampleRate;
+		if (bool const high = highBitrate; high != encoderHigh) {
+			encoderHigh = high;  // Even if it fails: the old one goes on, without trying again for every packet
+			int err = OPUS_OK;
+			if (auto e = makeEncoder(high, err)) encoder = std::move(e);
+			else log(std::string("Cannot change the bit rate: ") + opus_strerror(err));
+		}
 		auto dc = currentAudio();
 		std::size_t consumed = 0;
 		std::uint64_t sent = 0;
@@ -765,6 +784,10 @@ void PhoneSession::setMuted(bool muted) {
 	}
 	s.log(muted ? "Muted: sending nothing" : "Unmuted: " + s.sendingText());
 	s.worker.post([&s] { if (s.control && s.control->isOpen()) try { s.control->send(s.stateMessage()); } catch (std::exception const&) {} });
+}
+
+void PhoneSession::setHighBitrate(bool high) {
+	if (self->highBitrate.exchange(high) != high) self->log(std::string("Voice bit rate: ") + std::to_string((high ? kHighBitrate : kBitrate) / 1000) + " kbit/s");
 }
 
 PhoneStatus PhoneSession::status() const {

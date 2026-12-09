@@ -7,8 +7,8 @@
 //
 // Threading: one worker thread owns all connection state. libdatachannel and mDNS callbacks only queue work for
 // it, and it publishes a snapshot (view()) for the UI. No lock is ever held while calling into libdatachannel.
-// Audio from phones in audio mode is decoded on the worker and buffered for mixAudio(), which an audio output
-// callback calls; that buffer has its own lock, held only briefly.
+// Audio from phones in audio mode is decoded on the worker and buffered (voice_buffer.hh) for mixAudio() or
+// readAudio(), which an audio callback calls; the buffers have their own lock, held only briefly.
 
 #include "colour_spacing.hh"
 #include "protocol.hh"
@@ -57,6 +57,7 @@ struct SlotView {
 	std::optional<PitchAnalyzer> analyzer; ///< The pitch analysis the phone says it runs (nullopt: not told yet)
 	bool muted = false;                    ///< The phone is muted: sending nothing
 	std::uint64_t audioPackets = 0, audioLost = 0;
+	std::uint64_t audioUnderruns = 0;      ///< How often the audio ran out: HubOptions::audioBufferMs is too short
 	std::optional<double> audioDb;         ///< Level of the received audio, while some arrives
 };
 
@@ -85,6 +86,9 @@ struct HubOptions {
 	/// scores as its wired microphones do. Performous (the default), Usdx (UltraStar Deluxe) or Vocaluxe. A phone
 	/// that cannot run it (an older app) goes on with Performous'; SlotView::analyzer says which one each phone runs.
 	PitchAnalyzer analyzer = PitchAnalyzer::Performous;
+	/// Jitter buffer for phones in audio mode, in ms (20 to 300): how much to queue before playing. Shorter means less
+	/// delay, and gaps in the sound when the network holds packets back for longer than this.
+	int audioBufferMs = 60;
 	std::size_t initialSlots = 0;  ///< 0 = not accepting Net Mikes, the default
 	/// Colours (0xRRGGBB) that other microphones already show. A phone that asks for a colour too like one of these,
 	/// or like another phone's, is given the nearest colour that is not (see distinctColour).
@@ -114,6 +118,9 @@ class Hub {
 	/// Mixes the audio of every phone in audio mode into out (overwritten): mono, kAudioRate. Silence while there is
 	/// none. Call from the audio output callback; safe from any one thread.
 	void mixAudio(float* out, std::size_t frames);
+	/// The audio of the phone in slot (0-based) alone, into out (overwritten): mono, kAudioRate. Silence while it sends
+	/// none. Instead of mixAudio(), not besides it: both take the audio they return. Safe from any one thread per slot.
+	void readAudio(std::size_t slot, float* out, std::size_t frames);
 	/// Runs the fallback network scan now (see HubOptions::scanFallback), unless one is running, whatever mDNS has
 	/// found: for a game's "Find microphones" button, when a phone is waiting and has not been found. Logged.
 	void scanNow();

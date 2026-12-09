@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -54,22 +55,32 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    @SuppressLint("MissingPermission")  // Checked by MikeController before opening
-    override fun openMic(): MicSource {
+    override val canSuppressNoise: Boolean = NoiseSuppressor.isAvailable()
+
+    override fun openMic(suppressNoise: Boolean): MicSource {
+        if (suppressNoise) {
+            // The source for calls: the one devices suppress noise on (on others the effect may do nothing)
+            openMic(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "noise suppression", suppressNoise = true)?.let { return it }
+        }
         val audio = activity.getSystemService(AudioManager::class.java)
         // UNPROCESSED skips noise suppression and AGC, which smear pitch; VOICE_RECOGNITION is the next least processed
         val unprocessed = audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
         val source = if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
-        val sourceName = if (unprocessed) "unprocessed" else "voice recognition"
+        return openMic(source, if (unprocessed) "unprocessed" else "voice recognition", suppressNoise = false)
+            ?: throw IllegalStateException("no 48 or 44.1 kHz float input")
+    }
+
+    @SuppressLint("MissingPermission")  // Checked by MikeController before opening
+    private fun openMic(source: Int, sourceName: String, suppressNoise: Boolean): MicSource? {
         for (rate in intArrayOf(48000, 44100)) {
             val minBytes = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
             if (minBytes <= 0) continue
             val record = AudioRecord(source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT,
                 maxOf(minBytes, rate / 10 * 4))  // At least 100 ms of buffer
-            if (record.state == AudioRecord.STATE_INITIALIZED) return AndroidMic(record, "$rate Hz, $sourceName")
+            if (record.state == AudioRecord.STATE_INITIALIZED) return AndroidMic(record, "$rate Hz, $sourceName", suppressNoise)
             record.release()
         }
-        throw IllegalStateException("no 48 or 44.1 kHz float input")
+        return null
     }
 
     override fun advertise(name: String, port: Int, log: (String) -> Unit) {
@@ -85,7 +96,7 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
             override fun onServiceRegistered(info: NsdServiceInfo) =
                 log("Advertising $SERVICE_TYPE as \"${info.serviceName}\"")
             override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) =
-                log("mDNS advertising failed (error $error): give Performous this device's address")
+                log("mDNS advertising failed (error $error): give the computer this device's address")
             override fun onServiceUnregistered(info: NsdServiceInfo) {}
             override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) {}
         }
@@ -121,6 +132,15 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         }
     }
 
+    override val canDimScreen = true
+
+    override fun dimScreen(on: Boolean) {
+        // Only this window's brightness, not the device's setting. Not 0: that turns some screens off.
+        activity.window.attributes = activity.window.attributes.apply {
+            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
     override fun localAddresses(): List<String> = jvmLocalAddresses()
 
     override fun loadSettings() = MikeSettings(
@@ -129,12 +149,17 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         code = prefs.getString("code", "") ?: "",
         hub = prefs.getString("hub", "") ?: "",
         nameChosen = prefs.getBoolean("nameChosen", false),
+        highBitrate = prefs.getBoolean("highBitrate", false),
+        noiseSuppression = prefs.getBoolean("noiseSuppression", false),
+        dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
     )
 
     override fun saveSettings(settings: MikeSettings) {
         prefs.edit().putString("name", settings.name).putString("colour", settings.colour)
             .putString("code", settings.code).putString("hub", settings.hub)
-            .putBoolean("nameChosen", settings.nameChosen).apply()
+            .putBoolean("nameChosen", settings.nameChosen).putBoolean("highBitrate", settings.highBitrate)
+            .putBoolean("noiseSuppression", settings.noiseSuppression)
+            .putBoolean("dimWhenSinging", settings.dimWhenSinging).apply()
     }
 
     private companion object {
@@ -143,8 +168,14 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
 }
 
 /** AudioRecord read on a dedicated audio-priority thread, 10 ms at a time. */
-private class AndroidMic(private val record: AudioRecord, override val description: String) : MicSource {
+private class AndroidMic(
+    private val record: AudioRecord,
+    override val description: String,
+    suppressNoise: Boolean,
+) : MicSource {
     override val sampleRate: Int = record.sampleRate
+    /** Most devices have it on for this source already; null if this one has none to give */
+    private val suppressor = if (suppressNoise) NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } else null
     @Volatile private var running = false
     private var thread: Thread? = null
 
@@ -184,6 +215,7 @@ private class AndroidMic(private val record: AudioRecord, override val descripti
         record.stop()  // Also wakes a blocked read()
         thread?.join()
         thread = null
+        suppressor?.release()
         record.release()
     }
 }

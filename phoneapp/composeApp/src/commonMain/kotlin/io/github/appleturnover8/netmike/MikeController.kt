@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 data class MikeUi(
     val running: Boolean = false,
@@ -24,9 +28,9 @@ data class MikeUi(
     val freq: Float = 0f,
     val stableDb: Float = -200f,
     val peakDb: Float = -200f,
-    /** What Performous asked for: "pitch" (singing) or "audio" (chatting) */
+    /** What the hub asked for: "pitch" (singing) or "audio" (chatting) */
     val mode: String = "pitch",
-    /** Sending nothing. Kept across sessions: the user's choice, not Performous'. */
+    /** Sending nothing. Kept across sessions: the user's choice, not the hub's. */
     val muted: Boolean = false,
     /** Voice mode: someone is talking (the level is well above the background, or was a moment ago) */
     val chatting: Boolean = false,
@@ -34,12 +38,19 @@ data class MikeUi(
     val pitchHistory: List<Float> = emptyList(),
     val log: List<String> = emptyList(),
     val problem: String? = null,
-)
+    /** The connection was lost, and the session waits for the same hub to connect again */
+    val reconnecting: Boolean = false,
+) {
+    /** Neither singing (pitch mode) nor talking (voice mode, which has no pitch analysis) */
+    val silent get() = if (mode == "audio") !chatting else freq <= 0f
+}
 
 /**
- * Runs one Net Mike session: microphone -> native analysis -> Performous. Use from the UI thread.
- * The session listens for Performous with the microphone off, turns it on when Performous connects, and ends as a
- * whole (back to Scan to Connect) when Performous goes away.
+ * Runs one Net Mike session: microphone -> native analysis -> the hub, which is a karaoke game or a Microphone Receiver
+ * (the Net Mike Daemon). Use from the UI thread.
+ * The session listens for the hub with the microphone off, and turns it on when the hub connects. When the connection is
+ * lost it listens again, for [RECONNECT_LIMIT]: the hub looks for phones all the time, so it connects again by itself if
+ * it can. Then, or when the user disconnects, the session ends.
  */
 class MikeController(private val platform: Platform, private val scope: CoroutineScope) {
     private val _ui = MutableStateFlow(MikeUi(log = listOf("Net Mike version ${NetMikeNative.version()}")))
@@ -54,12 +65,20 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
 
     private var handle = 0L
     private var mic: MicSource? = null
+    private var micSuppressesNoise = false
+    private var lostAt: TimeMark? = null
+    private var lastSound: TimeMark? = null
+    private var lastTouch: TimeMark? = null
+    private var dimmed = false
     /** The rate the native session analyses, from a trial opening of the microphone at [start] */
     private var micRate = 0
     private var poller: Job? = null
     /** Recent levels, one per poll: the quietest is the background noise that talking must rise above */
     private val levels = ArrayDeque<Float>()
     private var chattingPolls = 0
+
+    val canSuppressNoise get() = platform.canSuppressNoise
+    val canDimScreen get() = platform.canDimScreen
 
     fun toggleMute() {
         val muted = !_ui.value.muted
@@ -74,6 +93,43 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         platform.saveSettings(_settings.value)
     }
 
+    fun setHighBitrate(on: Boolean) {
+        saveOption { it.copy(highBitrate = on) }
+        if (handle != 0L) NetMikeNative.setHighBitrate(handle, on)
+    }
+
+    /** While connected, [followConnection] changes the microphone */
+    fun setNoiseSuppression(on: Boolean) = saveOption { it.copy(noiseSuppression = on) }
+
+    fun setDimWhenSinging(on: Boolean) = saveOption { it.copy(dimWhenSinging = on) }
+
+    /** The user touched the screen: light it for [TOUCH_LIGHTS], also while singing. */
+    fun userActive() {
+        lastTouch = TimeSource.Monotonic.markNow()
+        dim(false)
+    }
+
+    private fun dim(on: Boolean) {
+        if (dimmed == on) return
+        dimmed = on
+        platform.dimScreen(on)
+    }
+
+    /** If the user wants it: the screen is dim from the first sound until it has been [MikeUi.silent] for [DIM_UNTIL_SILENT]. */
+    private fun followSinging() {
+        if (mic == null) lastSound = null
+        else if (!_ui.value.silent) lastSound = TimeSource.Monotonic.markNow()
+        val singing = lastSound?.let { it.elapsedNow() < DIM_UNTIL_SILENT } == true
+        val touched = lastTouch?.let { it.elapsedNow() < TOUCH_LIGHTS } == true
+        dim(_settings.value.dimWhenSinging && singing && !touched)
+    }
+
+    /** Unlike [updateSettings], also while connected */
+    private fun saveOption(transform: (MikeSettings) -> MikeSettings) {
+        _settings.update(transform)
+        platform.saveSettings(_settings.value)
+    }
+
     /**
      * Pairs from a scanned QR code, or from a code typed by hand ([typed]). Returns null if it paired, else why not:
      * the scanner shows that and keeps looking, the code dialog shows it under the field.
@@ -82,37 +138,38 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         if (handle != 0L) return "Stop before pairing again."
         val (code, hub, error) = NetMikeNative.parsePairing(text)
         if (code.isEmpty()) return if (typed || text.startsWith("netmike:", ignoreCase = true)) error.replaceFirstChar { it.uppercase() }
-            else "That is not a Performous pairing QR code."
+            else "That is not a Net Mike pairing QR code."
         _settings.update { it.copy(code = code, hub = hub) }
         platform.saveSettings(_settings.value)
         _ui.update { it.copy(problem = null) }
         return null
     }
 
-    /** Pairs as [pair] does, then starts listening for that Performous. Returns null if it paired, else why not. */
+    /** Pairs as [pair] does, then starts listening for that hub. Returns null if it paired, else why not. */
     fun connect(text: String, typed: Boolean): String? {
         pair(text, typed)?.let { return it }
         start()
         return null
     }
 
+    /** Starts listening for the hub last paired with. */
     fun start() {
         if (handle != 0L) return
         val s = _settings.value
         val (code, _, error) = NetMikeNative.parsePairing(s.code)
         if (code.isEmpty()) {
-            return problem(if (s.code.isBlank()) "Scan the pairing QR code that Performous shows." else "Pairing code: $error.")
+            return problem(if (s.code.isBlank()) "Scan the pairing QR code on the computer's screen." else "Pairing code: $error.")
         }
         if (!platform.hasMicPermission()) {
             platform.requestMicPermission { granted ->
-                if (granted) start() else problem("Net Mike needs the microphone to hear you sing.")
+                if (granted) start() else problem("Net Mike needs the microphone to hear you.")
             }
             return
         }
         // Opened only to learn its rate (and that it opens at all), and closed again unstarted: it stays off until
-        // Performous connects
+        // the hub connects
         val rate = try {
-            platform.openMic().let { trial -> trial.sampleRate.also { trial.stop() } }
+            platform.openMic(suppressNoise = false).let { trial -> trial.sampleRate.also { trial.stop() } }
         } catch (e: Exception) {
             return problem("Cannot open the microphone: ${e.message}")
         }
@@ -123,6 +180,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         }
         handle = h
         micRate = rate
+        NetMikeNative.setHighBitrate(h, s.highBitrate)
         val port = NetMikeNative.statusNumbers(h)[0].toInt()
         platform.saveSettings(s)
         _ui.value = MikeUi(running = true, state = "Listening", port = port, muted = _ui.value.muted)
@@ -134,27 +192,49 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
             while (isActive) {
                 poll()
                 followConnection()
+                followSinging()
                 delay(50)
             }
         }
     }
 
-    /** The microphone is on exactly while Performous is connected; once it has gone, the session ends. */
+    /**
+     * The microphone is on exactly while the hub is connected, and suppresses noise only in voice mode (it would spoil the
+     * pitch). Once the hub has gone, waits for it for a while, then ends the session.
+     */
     private fun followConnection() {
         val h = handle
         if (h == 0L) return
         val ui = _ui.value
         if (ui.state == "Streaming") {
-            if (mic == null) micOn(h)
+            val suppressNoise = canSuppressNoise && _settings.value.noiseSuppression && ui.mode == "audio"
+            if (mic != null && micSuppressesNoise != suppressNoise) micOff()
+            if (mic == null) micOn(h, suppressNoise)
+            lostAt = null
+            if (ui.reconnecting) _ui.update { it.copy(reconnecting = false) }
         } else if (mic != null) {
+            micOff()
+            lostAt = TimeSource.Monotonic.markNow()
+            _ui.update { it.copy(reconnecting = true, pitchHistory = emptyList()) }
+            addLog("Connection lost${if (ui.error.isEmpty()) "" else ": ${ui.error}"}. Waiting to connect again")
+        } else if (lostAt?.let { it.elapsedNow() > RECONNECT_LIMIT } == true) {
             stop()
-            addLog(if (ui.error.isEmpty()) "Performous disconnected" else "Performous disconnected: ${ui.error}")
+            addLog("Stopped waiting to connect again")
+            problem("The connection was lost.")
         }
     }
 
-    private fun micOn(h: Long) {
+    private fun micOff() {
+        mic?.stop()  // Waits for the capture thread: no feed() after this
+        mic = null
+        levels.clear()
+        chattingPolls = 0
+        _ui.update { it.copy(mic = "", peakDb = -200f, chatting = false) }
+    }
+
+    private fun micOn(h: Long, suppressNoise: Boolean) {
         val source = try {
-            platform.openMic()
+            platform.openMic(suppressNoise)
         } catch (e: Exception) {
             stop()
             return problem("Cannot open the microphone: ${e.message}")
@@ -171,6 +251,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
             return problem("Cannot start the microphone: ${e.message}")
         }
         mic = source
+        micSuppressesNoise = suppressNoise
         _ui.update { it.copy(mic = source.description) }
         addLog("Microphone on: ${source.description}")
     }
@@ -178,7 +259,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     private fun createSession(code: String, s: MikeSettings, sampleRate: Int): Long = try {
         NetMikeNative.create(code, s.name, colourToSend(s.colour), DEFAULT_PORT, sampleRate.toDouble(), platform.nativeAdvertising, _ui.value.muted)
     } catch (e: IllegalStateException) {
-        // The usual port is taken (another Net Mike on this device?): any free port works, mDNS tells Performous
+        // The usual port is taken (another Net Mike on this device?): any free port works, mDNS tells the hub
         NetMikeNative.create(code, s.name, colourToSend(s.colour), 0, sampleRate.toDouble(), platform.nativeAdvertising, _ui.value.muted)
     }
 
@@ -186,11 +267,11 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         if (handle == 0L) return
         poller?.cancel()
         poller = null
-        mic?.stop()  // Waits for the capture thread: no feed() after this
-        mic = null
+        micOff()
         micRate = 0
-        levels.clear()
-        chattingPolls = 0
+        lostAt = null
+        lastSound = null
+        dim(false)
         platform.stopAdvertising()
         poll()
         NetMikeNative.destroy(handle)
@@ -198,7 +279,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         platform.keepAwake(false)
         _ui.update {
             it.copy(running = false, state = "Stopped", hub = "", slot = 0, assignedColour = "", mic = "", freq = 0f,
-                peakDb = -200f, mode = "pitch")
+                peakDb = -200f, mode = "pitch", reconnecting = false)
         }
     }
 
@@ -248,5 +329,9 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         const val BACKGROUND_POLLS = 200  // 10 s
         const val TALK_DB = 12f
         const val HOLD_POLLS = 8          // 0.4 s
+        /** A game that was closed has another code when it starts again, so waiting for ever is no use */
+        val RECONNECT_LIMIT = 1.minutes
+        val DIM_UNTIL_SILENT = 5.seconds
+        val TOUCH_LIGHTS = 2.seconds
     }
 }

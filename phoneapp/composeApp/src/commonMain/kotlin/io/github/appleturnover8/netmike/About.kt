@@ -64,16 +64,17 @@ fun AboutScreen(onBack: () -> Unit) {
             ) {
                 Section(
                     "What it does",
-                    "Net Mike turns your phone into a microphone for Performous, the karaoke game. Scan the QR code " +
-                        "on Performous' main screen, then sing into your phone.",
+                    "Net Mike turns your phone into a microphone for your computer: for karaoke games such as Performous, " +
+                        "or, with a Microphone Receiver, for any program. Scan the QR code on the computer's screen, then " +
+                        "sing or talk into your phone.",
                 ) {
                     Picture(AppIcons.Smartphone, "Your phone")
                     Arrow()
-                    Picture(AppIcons.Tv, "Performous")
+                    Picture(AppIcons.Tv, "Computer")
                 }
                 Section(
                     "Pitch Mode: for singing",
-                    "While you sing, your phone works out which notes you are singing and sends only those, not your " +
+                    "While you sing in a karaoke game, your phone works out which notes you are singing and sends only those, not your " +
                         "voice. The big button turns green and says Sending Pitch Data.",
                 ) {
                     Drawn("You sing") { Wave(LocalContentColor.current) }
@@ -82,12 +83,12 @@ fun AboutScreen(onBack: () -> Unit) {
                     Arrow()
                     Drawn("Just the\nnotes") { Notes(PITCH_GREEN) }
                     Arrow()
-                    Picture(AppIcons.Tv, "Performous")
+                    Picture(AppIcons.Tv, "Karaoke\ngame")
                 }
                 Section(
-                    "Voice Mode: for chatting",
-                    "Between songs your phone can send your voice instead, so Performous can play it through its " +
-                        "speakers. The big button turns red and says Sending Voice.",
+                    "Voice Mode: for talking",
+                    "Your phone can send your voice instead: between songs, for the game to play through its speakers, " +
+                        "or all the time, to a Microphone Receiver. The big button turns red and says Sending Voice.",
                 ) {
                     Drawn("You talk") { Wave(LocalContentColor.current) }
                     Arrow()
@@ -98,8 +99,8 @@ fun AboutScreen(onBack: () -> Unit) {
                     Picture(AppIcons.VolumeUp, "Speakers")
                 }
                 Section(
-                    "Performous switches for you",
-                    "You don't need to do anything: Performous uses Pitch Mode for each song and Voice Mode in " +
+                    "The game switches for you",
+                    "You don't need to do anything: the game uses Pitch Mode for each song, and can use Voice Mode in " +
                         "between. Press Mute at any time to send nothing at all. Only you can unmute.",
                 ) {
                     ModeBar("Voice", VOICE_RED, 1f)
@@ -107,9 +108,21 @@ fun AboutScreen(onBack: () -> Unit) {
                     ModeBar("Voice", VOICE_RED, 1f)
                 }
                 Section(
+                    "Microphone Receiver: for any program",
+                    "The Net Mike Daemon (netmiked) is a Microphone Receiver for Linux computers. Like the receiver of a " +
+                        "wireless microphone, it picks up your phone and passes the sound on: voice chat and other " +
+                        "programs see an ordinary microphone called Net Mike 1.",
+                ) {
+                    Picture(AppIcons.Smartphone, "Your phone")
+                    Arrow()
+                    Picture(AppIcons.Mic, "Receiver")
+                    Arrow()
+                    Picture(AppIcons.Tv, "Any program")
+                }
+                Section(
                     "Private",
-                    "Everything your phone sends is scrambled (encrypted). The QR code holds a secret key, new each " +
-                        "time Performous starts, so only that Performous can connect to your phone. It works only on " +
+                    "Everything your phone sends is scrambled (encrypted). The QR code holds a secret key, so only the " +
+                        "computer whose code you scanned can connect to your phone. It works only on " +
                         "your local network, nothing goes over the internet, and the microphone is on only while " +
                         "you are connected.",
                 ) {
@@ -117,11 +130,11 @@ fun AboutScreen(onBack: () -> Unit) {
                     Arrow()
                     Picture(AppIcons.Lock, "Encrypted")
                     Arrow()
-                    Picture(AppIcons.Tv, "Performous")
+                    Picture(AppIcons.Tv, "Computer")
                 }
                 Section(
                     "Your colour",
-                    "Pick any colour you like. If it looks too much like another player's, Performous changes yours " +
+                    "Pick any colour you like. If it looks too much like another player's, the computer changes yours " +
                         "a little (lighter, darker or stronger) so the two are easy to tell apart, and the app shows " +
                         "the colour you got. Your choice is kept for next time.",
                 ) {
@@ -169,7 +182,7 @@ private fun Section(title: String, text: String, picture: @Composable RowScope.(
 
 /**
  * One thing in a picture: [content] drawn in a 40 dp square, with its label under it. As wide as the label, which
- * never wraps by itself (it would break "Performous" in two on a narrow phone): put "\n" where it may.
+ * never wraps by itself (it would break a word in two on a narrow phone): put "\n" where it may.
  */
 @Composable
 private fun Drawn(label: String, content: @Composable () -> Unit) {
@@ -212,7 +225,7 @@ private fun Wave(colour: Color) {
     }
 }
 
-/** Notes as Performous draws them: bars at different heights */
+/** Notes as karaoke games draw them: bars at different heights */
 @Composable
 private fun Notes(colour: Color) {
     Canvas(Modifier.size(36.dp, 28.dp)) {

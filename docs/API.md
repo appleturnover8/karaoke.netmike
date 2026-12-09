@@ -108,6 +108,8 @@ On Debian or Ubuntu, everything but libdatachannel is packaged:
     sudo apt install libqrcodegencpp-dev
     # For testhub as well:
     sudo apt install libncurses-dev portaudio19-dev libqrcodegencpp-dev
+    # For the Net Mike Daemon (daemon/) as well:
+    sudo apt install libpipewire-0.3-dev libqrcodegencpp-dev
 
 CMake 3.28 or later is needed.
 
@@ -145,6 +147,7 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 | `NETMIKE_BUILD_TESTHUB` | ON on its own, OFF as a subproject | Build `testhub` (needs ncursesw, PortAudio and qrcodegen) |
 | `NETMIKE_BUILD_EXAMPLES` | ON on its own, OFF as a subproject | Build `minimal_hub`, and `minimal_hub_c` if the C library is built |
 | `NETMIKE_BUILD_CAPI` | ON on its own, OFF as a subproject | Build `libnetmike`, the hub as a shared library with a C API (`netmike::c`, see [14](#14-c-api)) |
+| `NETMIKE_BUILD_DAEMON` | ON on its own on Linux, else OFF | Build `netmiked`, the Net Mike Daemon ([daemon/README.md](../daemon/README.md)). Left out, with a warning, if PipeWire's development files are missing |
 | `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone` and its pitch analyses: `performous_analyzer`, `usdx_pitch`, `vocaluxe_pitch`) |
 
 ### Built on its own
@@ -153,7 +156,8 @@ target_link_libraries(mygame PRIVATE netmike::hub)
     cmake --build build -j --config Release
 
 This builds `build/testhub/testhub`, `build/examples/minimal_hub`, `build/examples/minimal_hub_c`, the C library in
-`build/capi/`, and every other library. `cmake --install build` installs the C library only ([14.1](#141-building-and-installing)).
+`build/capi/`, on Linux `build/daemon/netmiked`, and every other library. `cmake --install build` installs the C library
+([14.1](#141-building-and-installing)) and the daemon.
 
 ---
 
@@ -330,7 +334,9 @@ The mode is kept per slot: a phone that connects later gets the slot's mode. The
 `SlotView::sending` and `SlotView::muted` (from `view()`) say what each phone is actually sending, for showing on
 screen. While a slot is in audio mode `latestPitch()` returns nothing for it.
 
-`mixAudio()` keeps a 60 ms jitter buffer per phone. Mind feedback: a phone near the speakers will howl. The app
+To play or record each phone separately, call `hub->readAudio(slot, out, frames)` for each slot instead of `mixAudio()`.
+
+Both keep a jitter buffer per phone, of `HubOptions::audioBufferMs` (60 ms). Mind feedback: a phone near the speakers will howl. The app
 warns its user with a red "Sending Voice" button. Performous does not use audio mode yet; testhub does (section 10).
 
 ### 5.8 Logging
@@ -367,6 +373,7 @@ class Hub {
 	void setReservedColours(std::vector<std::uint32_t> colours);
 	void setMode(std::size_t slot, SendMode mode);
 	void mixAudio(float* out, std::size_t frames);
+	void readAudio(std::size_t slot, float* out, std::size_t frames);
 	HubView view() const;
 	std::optional<PitchPoint> latestPitch(std::size_t slot) const;
 	std::string slotColour(std::size_t slot) const;
@@ -385,6 +392,7 @@ class Hub {
 | `setReservedColours(c)` | Replaces `HubOptions::reservedColours`, for phones that connect from now on. Asynchronous. |
 | `setMode(slot, mode)` | What the phone in `slot` should send: `SendMode::Pitch` or `SendMode::Audio`. Kept for the slot, so a phone that connects later is asked too. Asynchronous. |
 | `mixAudio(out, frames)` | Overwrites `out` with the mix of every phone in audio mode: mono, 48000 Hz, clamped to [-1, 1]; silence when there is none. Call from the audio output callback. |
+| `readAudio(slot, out, frames)` | Overwrites `out` with the audio of the phone in `slot` alone: mono, 48000 Hz; silence while it sends none. Use this or `mixAudio()`, not both: each takes the audio it returns. |
 | `view()` | A snapshot of the hub and every slot, at most 50 ms old. Copies about 12 s of pitch history per slot. For the UI and diagnostics. |
 | `latestPitch(slot)` | The newest pitch frame of the phone in `slot`, if it is connected and sending pitch, and has sent a frame since it connected or last unmuted. Cheap. For the scoring loop. |
 | `slotColour(slot)` | The colour (`"#rrggbb"`) given to the phone in `slot`; `""` until it has said hello, and after it has gone. Cheap. |
@@ -399,6 +407,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `setSlotCount`, `setReservedColours`, `setMode`, `scanNow` | Any. They queue the change for the worker thread, which makes it at once. |
 | `view`, `latestPitch`, `slotColour` | Any |
 | `mixAudio` | One thread at a time (the audio callback). It holds a lock only briefly. |
+| `readAudio` | One thread at a time for each slot. It holds a lock only briefly. |
 | `HubOptions::log` | Called from the worker thread, and from the thread that constructs or destroys the hub (for "starting" and "stopped" lines). |
 | `HubOptions::onPlayer` | Called from the worker thread, including during `~Hub()`. |
 
@@ -411,6 +420,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `bool mdns` | `true` | Look for phones with mDNS |
 | `PitchAnalyzer analyzer` | `Performous` | The pitch analysis phones are asked to run: `PitchAnalyzer::Performous`, `PitchAnalyzer::Usdx` (UltraStar Deluxe's) or `PitchAnalyzer::Vocaluxe`. The game's own, so a phone scores as its wired microphones do. A phone that cannot run it (an older app) goes on with Performous'; `SlotView::analyzer` says which each phone runs. See [8.8](#88-control-channel). |
 | `bool scanFallback` | `true` | Whether the hub may scan the local network for phones by itself while mDNS has found none and a slot is free: a last resort ([8.2.1](#821-fallback-scanning-the-network)). `scanNow()` works either way. |
+| `int audioBufferMs` | `60` | Jitter buffer for phones in audio mode, 20 to 300 ms ([8.11](#811-audio-packets)). Shorter means less delay, and gaps when the network holds packets back for longer. |
 | `std::size_t initialSlots` | `0` | Slots at start. 0 accepts no phones. |
 | `std::vector<std::uint32_t> reservedColours` | empty | Colours (`0xRRGGBB`) other microphones show; phones are kept apart from them |
 | `std::function<void(std::string const&)> log` | none | Log lines |
@@ -454,6 +464,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `analyzer` | The pitch analysis the phone says it runs (`PitchAnalyzer`); empty until it has said hello |
 | `muted` | The phone is muted |
 | `audioPackets`, `audioLost` | Audio packets received and missing |
+| `audioUnderruns` | How often the audio ran out while the phone was sending: `audioBufferMs` is too short for the network |
 | `audioDb` | Level of the received audio, while some arrives |
 
 `toString(SlotState)` gives each state's name.
@@ -724,8 +735,8 @@ The SDP of each side carries the fingerprint of its DTLS certificate; because me
 man in the middle without the code can neither read nor change anything sent over the data channels.
 
 **When a connection fails**, the reference hub waits before connecting to that phone again: 3 s after an ordinary
-failure, 30 s after an authentication failure (the phone has another hub's code, or an old one), and 60 s after a
-non-local address.
+failure, 15 s when the phone has said twice in a row that it is busy with another hub, 30 s after an authentication failure
+(the phone has another hub's code, or an old one), and 60 s after a non-local address.
 
 ### 8.6 MAC construction
 
@@ -865,15 +876,20 @@ Sent on the `audio` channel in audio mode, while not muted. Little-endian.
 
 The Opus stream is 48000 Hz, mono, 20 ms per packet (960 samples). The app encodes with the VoIP application at
 32 kbit/s, with in-band forward error correction (expecting 10 % loss): each packet also carries a coarse copy of the
-previous frame.
+previous frame. With its Higher Bitrate Sound option on, it encodes with the audio application at 96 kbit/s, without error
+correction. Its user can switch at any time, also in the middle of a stream; a decoder needs to do nothing about it, and
+asked for the error-correction data of a packet that has none, conceals the loss instead.
 
 The reference hub, receiving:
 
 - drops packets that arrive late (sequence number not above the last one);
 - for a gap of up to 3 packets, conceals the missing audio: the decoder's packet-loss concealment for all but the
   last missing frame, then the last one from this packet's error-correction data. It skips longer gaps;
-- buffers each phone's audio and starts playing once 60 ms are queued; if more than 200 ms build up, it drops back to
-  60 ms. If a phone's buffer runs dry, it waits for 60 ms again.
+- buffers each phone's audio (`hub/voice_buffer.cc`) and starts playing once 60 ms (`HubOptions::audioBufferMs`) are
+  queued, besides what the audio callback takes at once; if 140 ms more than that build up, it drops back. If a phone's
+  buffer runs dry, it waits for as much again;
+- plays up to 0.3 % faster or slower to keep the buffer at that level: the phone's clock and the sound card's never run
+  at quite the same speed, so it would fill up or run dry in time.
 
 ### 8.12 Local addresses only
 
@@ -967,6 +983,7 @@ netmike::PhoneSession session(o);                    // Listens on 47300 and adv
 // From the audio capture thread: mono float samples, and when the last one was captured (nowUs() clock)
 session.feed(samples, count, lastSampleUs);
 session.setMuted(true);                              // Any thread; tells the hub at once
+session.setHighBitrate(true);                        // Any thread; the voice at 96 instead of 32 kbit/s
 netmike::PhoneStatus s = session.status();           // State, hub, slot, colour, mode, pitch, level, counters
 ```
 
@@ -986,7 +1003,7 @@ analysis, resamples to 48 kHz if need be (linear interpolation), and encodes 20 
 nothing.
 
 What the app adds around it, on Android: capture with `AudioRecord` (the UNPROCESSED source where the device has one,
-else VOICE_RECOGNITION), mDNS advertising with `NsdManager`, a low-latency Wi-Fi lock, the QR scanner (CameraX and
+else VOICE_RECOGNITION; in audio mode with Noise Suppression on, VOICE_COMMUNICATION), mDNS advertising with `NsdManager`, a low-latency Wi-Fi lock, the QR scanner (CameraX and
 ZXing), and, while it runs (from Scan to Connect until Disconnect), keeping the screen on and holding a low-latency
 Wi-Fi lock. Android silences the microphone of an app in the background, so the app must stay
 on screen while singing.
@@ -1104,10 +1121,8 @@ there is a free slot, until the game makes a new code.
   itself: use `HubOptions::manualPeers`, or browse with Bonjour or DNS-SD and pass the results in. Windows
   (`DnsServiceBrowse`) and macOS (`dns_sd`) support is still to do.
 - **IPv4 only** from mDNS.
-- **The C API covers singing only**: no voice between songs (`setMode`, `mixAudio`), reserved colours or `scanNow()` yet.
+- **The C API covers singing only**: no voice between songs (`setMode`, `mixAudio`, `readAudio`), reserved colours or `scanNow()` yet.
 - **One pairing code per hub.** Better would be a separate key for each phone once paired.
-- **The app names Performous** in its texts ("Scan the pairing QR code that Performous shows", its About page). The
-  hub name from the QR code is kept, but not shown yet.
 - **Android only** for phones. iOS would need an `AVAudioEngine` microphone, `NWListener` advertising and a Kotlin
   binding instead of JNI; the Kotlin and C++ code would carry over.
 - **The app must stay on screen**: there is no foreground service yet.
@@ -1137,15 +1152,15 @@ there is a free slot, until the game makes a new code.
 | Ping interval | 500 ms | `hub.cc` |
 | Handshake timeout, hub | 15 s | `hub.cc` |
 | Connections at once to phones not authenticated yet | 16 | `hub.cc` |
-| Retry after failure / authentication failure / non-local address | 3 s / 30 s / 60 s | `hub.cc` |
+| Retry after failure / busy again / authentication failure / non-local address | 3 s / 15 s / 30 s / 60 s | `hub.cc` |
 | Clock samples kept | 20 | `hub.cc` |
 | Pitch history | 12 s, at most 2400 frames | `hub.cc` |
 | Bad packets before disconnecting | 50 | `hub.cc` |
-| Audio jitter buffer | 60 ms, at most 200 ms | `hub.cc` |
+| Audio jitter buffer | 60 ms (`audioBufferMs`), at most 140 ms more; speed change at most 0.3 % | `hub.hh`, `voice_buffer.cc` |
 | Handshake timeout, phone | 10 s to authenticate, then 10 s to open the data channels | `phone_session.cc` |
 | Unauthenticated connections to a phone | 8 | `phone_session.cc` |
 | Frames per pitch packet sent | 8, every 20 ms | `phone_session.cc` |
-| Opus bit rate | 32 kbit/s, FEC on, 10 % expected loss | `phone_session.cc` |
+| Opus bit rate | 32 kbit/s, FEC on, 10 % expected loss; Higher Bitrate Sound: 96 kbit/s, FEC off | `phone_session.cc` |
 | Freshness threshold in Performous | 250 ms | `integrations/performous/netmikes.cc` |
 
 ---

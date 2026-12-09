@@ -20,7 +20,7 @@ expect object NetMikeNative {
     fun colours(): Array<String>
 
     /**
-     * Starts listening for Performous. [port] 0 picks any free port. [advertise]: advertise with mDNS from native
+     * Starts listening for a hub (a karaoke game, or a Microphone Receiver). [port] 0 picks any free port. [advertise]: advertise with mDNS from native
      * code (desktop Linux); Android advertises through NsdManager instead. [muted]: start muted.
      * @throws IllegalArgumentException for a bad code or option
      * @throws IllegalStateException if it cannot listen
@@ -31,8 +31,11 @@ expect object NetMikeNative {
     /** Mono samples; [lastSampleNanos]: capture time of the last one, on the System.nanoTime() clock. */
     fun feed(handle: Long, samples: FloatArray, count: Int, lastSampleNanos: Long)
 
-    /** Muted: send nothing, in either mode. Tells Performous at once. */
+    /** Muted: send nothing, in either mode. Tells the hub at once. */
     fun setMuted(handle: Long, muted: Boolean)
+
+    /** Sends the voice at 96 instead of 32 kbit/s. Off until set; it can change at any time. */
+    fun setHighBitrate(handle: Long, high: Boolean)
 
     /** [state, hub, assigned colour, last error, mode ("pitch"/"audio"), muted ("true"/"false")] */
     fun statusText(handle: Long): Array<String>

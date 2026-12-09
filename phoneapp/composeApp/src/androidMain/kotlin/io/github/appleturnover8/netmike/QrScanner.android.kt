@@ -89,7 +89,7 @@ actual fun QrScanner(message: String?, onScanned: (String) -> Unit, onClose: () 
         ) {
             val prompt = when {
                 cameraError != null -> "Cannot use the camera: $cameraError"
-                granted -> "Point the camera at the pairing QR code that Performous shows."
+                granted -> "Point the camera at the pairing QR code on the computer's screen."
                 asked -> "Net Mike needs the camera only to read the pairing QR code. Allow it in the app's " +
                     "settings, or type the code."
                 else -> "Waiting for camera permission…"

@@ -4,8 +4,9 @@
 #
 #   cmake -S . -B build && cmake --build build -j --config Release
 #
-# On its own this builds the libraries, the C library (capi/), the console test hub (testhub) and the example hubs.
-# cmake --install installs the C library, for games not written in C++. Added to a game
+# On its own this builds the libraries, the C library (capi/), the console test hub (testhub), the example hubs and, on
+# Linux, the Net Mike Daemon (daemon/). cmake --install installs the C library, for games not written in C++, and the
+# daemon. Added to a game
 # with add_subdirectory() or FetchContent, it builds only the libraries the game links: netmike::hub (see
 # docs/API.md). The phone app (phoneapp/) is built with Gradle, which builds phoneapp/native with CMake itself.
 cmake_minimum_required(VERSION 3.28)  # FetchContent_Declare(EXCLUDE_FROM_ALL)
@@ -27,6 +28,12 @@ endif()
 option(NETMIKE_BUILD_TESTHUB "Build testhub, the console test hub (needs ncursesw and PortAudio)" ${PROJECT_IS_TOP_LEVEL})
 option(NETMIKE_BUILD_EXAMPLES "Build the example hubs (examples/)" ${PROJECT_IS_TOP_LEVEL})
 option(NETMIKE_BUILD_CAPI "Build libnetmike, the hub as a shared library with a C API (capi/)" ${PROJECT_IS_TOP_LEVEL})
+if(PROJECT_IS_TOP_LEVEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(_netmike_daemon ON)
+else()
+	set(_netmike_daemon OFF)
+endif()
+option(NETMIKE_BUILD_DAEMON "Build netmiked, the Net Mike Daemon (Linux; needs PipeWire)" ${_netmike_daemon})
 # The phone side's libraries are only linked by the phone app, which builds them itself; building them here too
 # checks that they compile.
 option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone and its pitch analyses)" ${PROJECT_IS_TOP_LEVEL})
@@ -43,4 +50,7 @@ if(NETMIKE_BUILD_TESTHUB)
 endif()
 if(NETMIKE_BUILD_EXAMPLES)
 	add_subdirectory(examples)
+endif()
+if(NETMIKE_BUILD_DAEMON)
+	add_subdirectory(daemon)
 endif()

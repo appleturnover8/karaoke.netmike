@@ -7,7 +7,7 @@
 // Performous' own Analyzer or UltraStar Deluxe's (see PitchAnalyzer), or the audio itself as Opus (for chatting). Muted, it sends nothing. Used by the phone app (through JNI).
 //
 // Threading: feed() is called from the audio capture thread. Network events run on an internal worker thread.
-// status(), drainLog() and setMuted() may be called from any thread.
+// status(), drainLog(), setMuted() and setHighBitrate() may be called from any thread.
 
 #include "protocol.hh"
 
@@ -63,6 +63,9 @@ class PhoneSession {
 	PhoneStatus status() const;
 	/// Muted: send nothing until unmuted. Tells the hub at once.
 	void setMuted(bool muted);
+	/// Sends the voice (audio mode) at 96 instead of 32 kbit/s: better for music, but a lost packet is only concealed, not
+	/// recovered from the next one. Off at first. Any hub can play both, and it can change at any time.
+	void setHighBitrate(bool high);
 	/// Log lines since the last call (oldest first; bounded).
 	std::vector<std::string> drainLog();
 	std::uint16_t port() const;

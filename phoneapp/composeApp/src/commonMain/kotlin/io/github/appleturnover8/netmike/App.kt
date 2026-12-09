@@ -4,6 +4,7 @@ package io.github.appleturnover8.netmike
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Size
 import androidx.compose.material3.LocalContentColor
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -44,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -78,6 +81,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
     var typingCode by remember { mutableStateOf(false) }
     var showingLog by remember { mutableStateOf(false) }
     var showingAbout by remember { mutableStateOf(false) }
+    var showingOptions by remember { mutableStateOf(false) }
     MaterialTheme(colorScheme = darkColorScheme()) {
         Surface(Modifier.fillMaxSize()) {
             if (scanning) {
@@ -103,6 +107,10 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                 AboutScreen(onBack = { showingAbout = false })
                 return@Surface
             }
+            if (showingOptions) {
+                OptionsScreen(settings, controller, onBack = { showingOptions = false })
+                return@Surface
+            }
             if (typingCode) {
                 CodeDialog(
                     title = if (qrScanAvailable) "QR code failed" else "Pairing code",
@@ -117,12 +125,18 @@ fun App(controller: MikeController, onExit: () -> Unit) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().focusable(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Pinned at the top, whatever is scrolled: the heading, and Mute with what is being sent. Mute only
-                    // while Performous is connected: there is nothing to mute before that
-                    TitleBar(onShowLog = { showingLog = true }, onShowAbout = { showingAbout = true }, onExit = onExit)
+                    // while connected: there is nothing to mute before that
+                    TitleBar(
+                        onShowOptions = { showingOptions = true },
+                        onShowAbout = { showingAbout = true },
+                        onShowLog = { showingLog = true },
+                        onExit = onExit,
+                    )
                     if (ui.running && ui.state == "Streaming") {
                         MuteButton(ui, onClick = controller::toggleMute)
                     } else if (ui.running) {
-                        Text("Waiting for Performous", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        val hub = settings.hub.ifBlank { "the computer" }
+                        Text(if (ui.reconnecting) "Connection lost.\nWaiting for $hub" else "Waiting for $hub", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                     }
                     Column(
@@ -152,6 +166,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                             },
                             onDisconnect = controller::stop,
                         )
+                        if (!ui.running && settings.code.isNotBlank()) ReconnectButton(settings.hub, onClick = controller::start)
                         ui.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (ui.mic.isNotEmpty()) PitchCard(ui, colourArgb(ui.assignedColour) ?: micColour(settings.colour)?.argb)
                     }
@@ -172,8 +187,8 @@ private fun Swatch(argb: Long?, modifier: Modifier = Modifier.size(24.dp)) {
 
 /**
  * A drop-down field like Player Name above it: the chosen colour's square and name, the others in its menu. While
- * connected it shows the colour Performous [assigned] ("#rrggbb"), which differs from the one asked for when that
- * looked too like another player's (Performous moves it just far enough away): by its name if it has one, else as
+ * connected it shows the colour the hub [assigned] ("#rrggbb"), which differs from the one asked for when that
+ * looked too like another player's (the hub moves it just far enough away): by its name if it has one, else as
  * Custom. The preference ([colour], an id) stays as chosen, for next time.
  */
 private val MENU_ITEM_HEIGHT = 40.dp
@@ -240,8 +255,8 @@ private fun ColourList(colour: String, width: Dp, onPick: (String) -> Unit) {
 }
 
 /**
- * The one connection control: scanning Performous' QR code pairs and starts listening for it; Disconnect stops,
- * back to where scanning starts again.
+ * The main connection control: scanning the QR code a computer shows pairs and starts listening for it; Disconnect
+ * stops, back to where scanning starts again.
  */
 @Composable
 private fun ConnectButton(running: Boolean, onConnect: () -> Unit, onDisconnect: () -> Unit) {
@@ -254,6 +269,14 @@ private fun ConnectButton(running: Boolean, onConnect: () -> Unit, onDisconnect:
             Spacer(Modifier.size(12.dp))
             Text(if (qrScanAvailable) "Scan to Connect" else "Enter Code to Connect", fontSize = 20.sp)
         }
+    }
+}
+
+/** Connects without scanning, to the computer last scanned ([hub], if its name is known), while its code is the same. */
+@Composable
+private fun ReconnectButton(hub: String, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(if (hub.isBlank()) "Reconnect" else "Reconnect to $hub", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -309,7 +332,7 @@ private fun CodeDialog(title: String, initial: String, connect: (String) -> Stri
 /**
  * Big enough to hit without looking, and readable from across the room: the mute toggle, shown as a microphone
  * (struck through when muted), and under it what is leaving this device (its colour too). Shown only while
- * Performous is connected; a mute set during a session carries over to the next.
+ * connected; a mute set during a session carries over to the next.
  */
 @Composable
 private fun MuteButton(ui: MikeUi, onClick: () -> Unit) {
@@ -350,14 +373,15 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                 Modifier.fillMaxWidth().height(with(LocalDensity.current) { 27.sp.toDp() }),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Voice mode does no pitch analysis: it only tells talking from silence
+                // Voice mode does no pitch analysis: it only tells talking from silence. "quiet" there, because the sound is
+                // sent all the same
                 when {
-                    ui.mode == "audio" && ui.chatting ->
+                    ui.silent ->
+                        Text(if (ui.mode == "audio") "quiet" else "silent", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    ui.mode == "audio" ->
                         Text("chatting", fontSize = 18.sp, fontStyle = FontStyle.Italic, maxLines = 1)
-                    ui.mode != "audio" && ui.freq > 0f ->
-                        Text(noteName(ui.freq), fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     else ->
-                        Text("silent", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(noteName(ui.freq), fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
                 Spacer(Modifier.size(12.dp))
                 if (ui.freq > 0f) Text("${(ui.freq * 10).toInt() / 10.0} Hz", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
@@ -369,7 +393,8 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                 progress = { ((ui.peakDb + 60f) / 60f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            PitchGraph(ui.pitchHistory, colour, Modifier.fillMaxWidth().height(120.dp))
+            // Voice mode has no pitch to draw
+            if (ui.mode != "audio") PitchGraph(ui.pitchHistory, colour, Modifier.fillMaxWidth().height(120.dp))
         }
     }
 }
@@ -394,10 +419,10 @@ private fun PitchGraph(history: List<Float>, colour: Color, modifier: Modifier) 
 
 /**
  * The centred title, with the overflow menu (⋮) at the right: the usual place for what most people never need, here
- * About, the log, and Exit (closes the app completely, disconnecting first).
+ * the options, About, the log, and Exit (closes the app completely, disconnecting first).
  */
 @Composable
-private fun TitleBar(onShowLog: () -> Unit, onShowAbout: () -> Unit, onExit: () -> Unit) {
+private fun TitleBar(onShowOptions: () -> Unit, onShowAbout: () -> Unit, onShowLog: () -> Unit, onExit: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth()) {
         Text(
@@ -409,6 +434,10 @@ private fun TitleBar(onShowLog: () -> Unit, onShowAbout: () -> Unit, onExit: () 
         Box(Modifier.align(Alignment.CenterEnd)) {
             IconButton(onClick = { menuOpen = true }) { Icon(AppIcons.MoreVert, contentDescription = "More") }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Options") }, onClick = {
+                    menuOpen = false
+                    onShowOptions()
+                })
                 DropdownMenuItem(text = { Text("About") }, onClick = {
                     menuOpen = false
                     onShowAbout()

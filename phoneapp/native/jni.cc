@@ -134,6 +134,10 @@ JNIEXPORT void JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_setMu
 	session(handle).setMuted(muted);
 }
 
+JNIEXPORT void JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_setHighBitrate(JNIEnv*, jobject, jlong handle, jboolean high) {
+	session(handle).setHighBitrate(high);
+}
+
 /// [state, hub, assigned colour, last error, mode ("pitch"/"audio"), muted ("true"/"false")]
 JNIEXPORT jobjectArray JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_statusText(JNIEnv* env, jobject, jlong handle) {
 	auto st = session(handle).status();

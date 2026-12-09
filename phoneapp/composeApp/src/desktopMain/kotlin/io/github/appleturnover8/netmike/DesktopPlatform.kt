@@ -31,7 +31,9 @@ class DesktopPlatform : Platform {
     override fun hasMicPermission() = true
     override fun requestMicPermission(onResult: (Boolean) -> Unit) = onResult(true)
 
-    override fun openMic(): MicSource {
+    override val canSuppressNoise = false
+
+    override fun openMic(suppressNoise: Boolean): MicSource {
         val choice = System.getProperty("netmike.mic") ?: System.getenv("NETMIKE_MIC")
         if (choice == "tone") return ToneMic(48000, 57)
         val format = AudioFormat(48000f, 16, 1, true, false)
@@ -43,6 +45,8 @@ class DesktopPlatform : Platform {
     override fun advertise(name: String, port: Int, log: (String) -> Unit) {}
     override fun stopAdvertising() {}
     override fun keepAwake(on: Boolean) {}
+    override val canDimScreen = false
+    override fun dimScreen(on: Boolean) {}
     override fun localAddresses(): List<String> = jvmLocalAddresses()
 
     override fun loadSettings() = MikeSettings(
@@ -51,6 +55,9 @@ class DesktopPlatform : Platform {
         code = prefs.get("code", ""),
         hub = prefs.get("hub", ""),
         nameChosen = prefs.getBoolean("nameChosen", false),
+        highBitrate = prefs.getBoolean("highBitrate", false),
+        noiseSuppression = prefs.getBoolean("noiseSuppression", false),
+        dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
     )
 
     override fun saveSettings(settings: MikeSettings) {
@@ -59,6 +66,9 @@ class DesktopPlatform : Platform {
         prefs.put("code", settings.code)
         prefs.put("hub", settings.hub)
         prefs.putBoolean("nameChosen", settings.nameChosen)
+        prefs.putBoolean("highBitrate", settings.highBitrate)
+        prefs.putBoolean("noiseSuppression", settings.noiseSuppression)
+        prefs.putBoolean("dimWhenSinging", settings.dimWhenSinging)
         prefs.flush()
     }
 }

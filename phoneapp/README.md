@@ -1,8 +1,8 @@
 ===== Net Mike phone app =====
 
-Turns a phone or tablet into a Performous microphone. The app analyses the microphone itself, with the same pitch
-analysis Performous uses (`../analyzer`, copied from Performous), and sends only the pitch to the karaoke game over the
-LAN. A game that asks for another analysis gets it: UltraStar Deluxe's (`../usdx`) or Vocaluxe's (`../vocaluxe`).
+Turns a phone or tablet into a microphone for a computer: for a karaoke game such as Performous, or, through the Net Mike
+Daemon (`../daemon`, a Microphone Receiver), for any program. For a game, the app analyses the microphone itself, with the same pitch
+analysis Performous uses (`../analyzer`, copied from Performous), and sends only the pitch over the LAN. A game that asks for another analysis gets it: UltraStar Deluxe's (`../usdx`) or Vocaluxe's (`../vocaluxe`).
 
 Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying it without a phone.
 
@@ -12,8 +12,8 @@ Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying i
     VOICE_RECOGNITION), `NsdManager` mDNS advertising, a low-latency Wi-Fi lock, `MainActivity`, and the pairing QR
     scanner (CameraX preview, ZXing's decoder; `QrScanner.android.kt`).
   * `composeApp/src/desktopMain`: `javax.sound` capture, or a synthesised test voice.
-  * `native/`: `libnetmike`, the JNI library: `../common/phone_session.cc` (listen, authenticate Performous, stream
-    pitch), the games' pitch analyses and libdatachannel. Built by CMake; see `../cmake/NetMikeDeps.cmake` for how its
+  * `native/`: `libnetmike`, the JNI library: `../common/phone_session.cc` (listen, authenticate the hub, stream
+    pitch or voice), the games' pitch analyses and libdatachannel. Built by CMake; see `../cmake/NetMikeDeps.cmake` for how its
     dependencies are found or downloaded (pinned, SHA-256 verified). Android uses Mbed TLS, the desktop OpenSSL.
   * `androidApp/`: the Android application shell, which also builds `native/` for arm64-v8a.
 
@@ -38,32 +38,45 @@ The Gradle wrapper and distribution are pinned by SHA-256 (`gradle/wrapper/gradl
 
 ==== Use ====
 
-  1. Start `testhub` (later, Performous); it accepts 4 Net Mikes.
+Below, "the hub" is what the app connects to: `testhub`, a karaoke game such as Performous, or `netmiked`.
+
+  1. Start `testhub`; it accepts 4 Net Mikes.
   2. In the app, choose a Player Name and a Player Colour (both remembered as soon as they are changed).
   3. Tap Scan to Connect and point the camera at the QR code testhub opened (Microphones > Pairing QR code opens it
      again). The app asks for the camera permission the first time; it uses the camera for nothing else. If
      scanning fails, "QR code failed? Type code" in the scanner asks for the code printed under the QR code.
-     A good scan pairs and starts at once; the button becomes Disconnect, which stops, back to Scan to Connect.
+     A good scan pairs and starts at once; the button becomes Disconnect, which stops, back to Scan to Connect. Under it,
+     Reconnect then connects to the same computer without scanning, for as long as its pairing code stays the same
+     (`netmiked` keeps its code; Performous makes a new one each time it starts).
   4. The app listens on port 47300 and advertises `_netmike._tcp` over mDNS; testhub finds it, connects, and shows
      the pitch. If mDNS does not get through, use `testhub --peer <address>:47300` with an address the app shows.
-     The microphone is on only while Performous is connected. When Performous goes away (it closes, or nothing is
-     heard from it for 3 s: a crash, or Wi-Fi out of reach) the app goes back to Scan to Connect by itself.
-  5. While Performous is connected, Mute is at the top, and says under it what is leaving the device: Sending Pitch
-     Data (green), Sending Voice (red: Performous can hear you) or Off (amber: muted). Performous chooses Pitch Data
-     or Voice; Mute is yours alone. Without a connection it is hidden ("Waiting for Performous" once scanned); a mute
+     The microphone is on only while the hub is connected. When the connection is lost (the hub closes, or nothing is
+     heard from it for 3 s: a crash, or Wi-Fi out of reach) the app turns the microphone off and waits for the hub to
+     connect again, which it does by itself. After 1 minute the app goes back to Scan to Connect.
+  5. While the hub is connected, Mute is at the top, and says under it what is leaving the device: Sending Pitch
+     Data (green), Sending Voice (red: your voice can be heard) or Off (amber: muted). The hub chooses Pitch Data
+     or Voice; Mute is yours alone. Without a connection it is hidden ("Waiting for" the computer, once scanned); a mute
      carries over to the next connection.
-  6. Player Colour shows the colour Performous gave you. The app sends your colour as its RGB value; if it looked too
-     like another player's, Performous moves it just far enough away (lighter, darker or more or less saturated,
+  6. Player Colour shows the colour the hub gave you. The app sends your colour as its RGB value; if it looked too
+     like another player's, the hub moves it just far enough away (lighter, darker or more or less saturated,
      keeping its hue where it can). The field then shows the new colour, by name if it has one, else as Custom
      ("Red was too like another player's"); the saved preference stays as chosen.
   7. The meter shows the note sung, or "silent". In voice mode there is no pitch analysis (it would only waste
-     battery), so it shows "chatting" or "silent", from the level alone.
-  8. The log, for when something goes wrong, is in the ⋮ menu at the top right.
+     battery), so it shows "chatting" or "quiet", from the level alone, and the pitch graph is hidden. The
+     microphone is sent all the same while it is "quiet": only Mute stops that.
+  8. Options, in the ⋮ menu at the top right, has three switches. They work at once and are remembered. The first two,
+     off at first, are for voice mode; pitch mode never uses them: they would change what the pitch analysis hears.
+       - Higher Bitrate Sound: Opus at 96 instead of 32 kbit/s, as music rather than speech, without error correction.
+       - Noise Suppression: the device's own, on the microphone source Android has for calls (VOICE_COMMUNICATION). How
+         well it works, and how loud it is, depends on the device. Greyed out if it has none.
+       - Dim Screen When Singing, on at first: while connected, turns the app's brightness right down on the first sound,
+         and back up after 5 s of "silent" or "quiet" (see 7). A touch lights the screen for 2 s.
+  9. The log, for when something goes wrong, is in the ⋮ menu too.
 
 The player name starts as the device name: Android does not let an app read its user's name without a system
 permission (or READ_CONTACTS, for the owner's contact card).
 
-The phone must be on the same network as Performous. Keep the app on screen: Android silences the microphone of
+The phone must be on the same network as the computer. Keep the app on screen: Android silences the microphone of
 apps in the background.
 
 ==== Limitations ====

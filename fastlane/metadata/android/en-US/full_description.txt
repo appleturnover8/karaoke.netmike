@@ -1,20 +1,24 @@
-Net Mike turns your phone or tablet into a microphone for a karaoke game on your computer. Scan the QR code the game shows, and sing. No cables, no receivers, no extra hardware.
+Net Mike turns your phone or tablet into a microphone for your computer: for karaoke games, voice chat and more. Scan the QR code the computer shows, and sing or talk. No cables, no extra hardware.
 
-<b>Net Mike needs a karaoke game that supports it.</b> It was written for Performous, where support is still in development and not yet in a Performous release. Until then you can try the app with the test program in Net Mike's source code. Any karaoke game can add support: the library and the protocol are free and documented.
+<b>Net Mike needs a program on your computer to connect to.</b> One of these:
+
+* The Net Mike Daemon, a Microphone Receiver for Linux. It makes your phone an ordinary microphone, which any program on the computer can use. It is in Net Mike's source code.
+* A karaoke game that supports Net Mike. The app was written for Performous, where support is still in development and not yet in a Performous release. Any karaoke game can add support: the library and the protocol are free and documented.
 
 <b>Features</b>
 
 * Pairing is one QR code: there is no address to find or type.
-* Your phone works out the notes you sing and sends only those, not your voice, so there is little delay.
+* In a karaoke game, your phone works out the notes you sing and sends only those, not your voice, so there is little delay.
 * It can use the same pitch detection as Performous, UltraStar Deluxe or Vocaluxe, whichever the game asks for.
 * Between songs, the game can ask for your voice instead, to chat through its speakers.
+* Options for better sound and for noise suppression when it sends your voice.
 * The app always shows what it is sending, and only you control its Mute button.
 * Choose your own player name and colour.
 
 <b>Privacy</b>
 
-* Everything is encrypted, and only the game whose code you scanned can connect.
+* Everything is encrypted, and only the computer whose code you scanned can connect.
 * It works on your local network only. There are no accounts, no ads and no tracking.
-* The microphone is on only while you are connected to a game. The camera is used only to scan the QR code.
+* The microphone is on only while you are connected. The camera is used only to scan the QR code.
 
-Your phone and the computer must be on the same network. Keep the app on screen while you sing.
+Your phone and the computer must be on the same network. Keep the app on screen while you use it.

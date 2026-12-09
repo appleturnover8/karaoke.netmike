@@ -18,8 +18,9 @@ interface MicSource {
 }
 
 /**
- * Saved as soon as they change. [code]: as scanned or typed (normalised when used); [hub]: the name of the Performous
- * it pairs with, if known; [nameChosen]: the user has edited [name], so it is never replaced by a default.
+ * Saved as soon as they change. [code]: as scanned or typed (normalised when used); [hub]: the name of the computer it
+ * pairs with, if known; [nameChosen]: the user has edited [name], so it is never replaced by a default. The options
+ * [highBitrate] and [noiseSuppression] are for voice mode only; [dimWhenSinging] is for both modes.
  */
 data class MikeSettings(
     val name: String = "",
@@ -27,6 +28,9 @@ data class MikeSettings(
     val code: String = "",
     val hub: String = "",
     val nameChosen: Boolean = false,
+    val highBitrate: Boolean = false,
+    val noiseSuppression: Boolean = false,
+    val dimWhenSinging: Boolean = true,
 )
 
 /** What differs between Android and the desktop. All calls happen on the UI thread. */
@@ -41,12 +45,24 @@ interface Platform {
     fun hasMicPermission(): Boolean
     fun requestMicPermission(onResult: (Boolean) -> Unit)
 
-    /** @throws Exception with a readable message if no microphone can be opened */
-    fun openMic(): MicSource
+    /** Whether [openMic] can suppress noise on this device */
+    val canSuppressNoise: Boolean
+
+    /**
+     * [suppressNoise]: processed by the device, for talking; without, as little processed as it can be, for singing.
+     * @throws Exception with a readable message if no microphone can be opened
+     */
+    fun openMic(suppressNoise: Boolean): MicSource
 
     fun advertise(name: String, port: Int, log: (String) -> Unit)
     fun stopAdvertising()
     fun keepAwake(on: Boolean)
+
+    /** Whether [dimScreen] does anything on this device */
+    val canDimScreen: Boolean
+
+    /** The screen as dark as it goes while still showing something, or (false) as bright as the user has it. */
+    fun dimScreen(on: Boolean)
 
     /** This device's LAN addresses, for connecting by hand when mDNS does not get through. */
     fun localAddresses(): List<String>

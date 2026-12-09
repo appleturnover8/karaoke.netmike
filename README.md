@@ -5,7 +5,7 @@
 <img src="docs/images/phone-app.png" alt="The Net Mike app on a phone: connected and sending pitch data, with the player's name and colour, and the note being sung (B2, 124.4 Hz) drawn as a pitch trace" width="300" align="right">
 
 Net Mike turns a phone or tablet into a microphone for a karaoke game. Each singer opens the app, scans the QR code
-the game shows, and sings. No cables, no receivers, no extra hardware.
+the game shows, and sings. No cables, no extra hardware.
 
 Net Mike does not simply stream audio into the game. The app works out the pitch the singer is singing on the phone
 itself, and sends only that analysis. This offloads the processing, and handles most latency issues. The phone runs
@@ -78,6 +78,12 @@ Build the phone app and install it on an Android phone connected with USB (needs
 In the app, tap Scan to Connect and scan the QR code `testhub` opened. `testhub` finds the phone and graphs its pitch
 as you sing.
 
+## Phones as microphones for any application
+
+On Linux, the **Net Mike Daemon** (`netmiked`) is a **Microphone Receiver**: like the receiver of a set of wireless
+microphones, it picks up phones and passes their sound on, to every application and not only karaoke games. Each phone's
+voice is a microphone in PipeWire, which applications use like any other. See [daemon/README.md](daemon/README.md).
+
 ## Adding Net Mike to a karaoke game
 
 With CMake, add this repository and link the hub:
@@ -127,6 +133,7 @@ program. The C API covers singing; voice between songs is only in the C++ one so
 | [`hub/`](hub) | **The hub library** (`netmike::hub`): the game's side. Finds phones (and, as a last resort, scans for them: `network_scan.hh`), connects to them, and gives the game each phone's pitch. |
 | [`capi/`](capi) | `libnetmike`: the hub as a shared library with a C API, for games not written in C++ |
 | [`common/`](common) | The wire protocol, mDNS discovery, and the phone side of a connection |
+| [`daemon/`](daemon) | `netmiked`, the Net Mike Daemon, a Microphone Receiver: phones as microphones for every application, through PipeWire (Linux) |
 | [`testhub/`](testhub) | `testhub`, a console test hub with a live monitor, for trying phones without a game |
 | [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines), and `minimal_hub_c`, the same through the C API |
 | [`phoneapp/`](phoneapp) | The phone app: Kotlin Multiplatform with Compose |

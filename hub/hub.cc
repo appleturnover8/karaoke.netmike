@@ -4,6 +4,7 @@
 
 #include "discovery.hh"
 #include "network_scan.hh"
+#include "voice_buffer.hh"
 
 #include <nlohmann/json.hpp>
 #include <opus.h>
@@ -43,6 +44,7 @@ namespace {
 	constexpr std::int64_t kHandshakeTimeoutUs = 15'000'000;
 	constexpr std::int64_t kRetryUs = 3'000'000;          // After a dropped or failed connection
 	constexpr std::int64_t kAuthRetryUs = 30'000'000;     // After the phone failed authentication
+	constexpr std::int64_t kBusyRetryUs = 15'000'000;     // After the phone said twice that it has another hub
 	constexpr std::int64_t kRefusedRetryUs = 60'000'000;  // After a non-local address
 	constexpr std::int64_t kPingIntervalUs = 500'000;
 	constexpr std::int64_t kHistoryUs = 12'000'000;
@@ -54,9 +56,6 @@ namespace {
 	constexpr std::int64_t kStatsLogIntervalUs = 5'000'000;
 	constexpr std::size_t kClockSamples = 20;
 	constexpr std::size_t kMaxBadPackets = 50;
-	// Audio jitter buffer: play once 60 ms are queued; beyond 200 ms, drop back to 60 ms so delay cannot build up
-	constexpr std::size_t kAudioTargetSamples = kAudioRate * 60 / 1000;
-	constexpr std::size_t kAudioMaxSamples = kAudioRate * 200 / 1000;
 	constexpr std::uint32_t kMaxConcealFrames = 3;  // Longer gaps are skipped rather than filled with made-up sound
 	constexpr std::int64_t kAudioLevelHoldUs = 500'000;
 	// Fallback network scan (HubOptions::scanFallback, network_scan.hh): how long mDNS gets first, then the intervals
@@ -165,6 +164,7 @@ struct Hub::Impl {
 		std::uint16_t port = 0;
 		bool manual = false, present = true;
 		bool scanned = false;  ///< Found by the fallback network scan: only an open port until it speaks
+		bool busy = false;     ///< Said so the last time
 		std::int64_t nextAttemptUs = 0;
 		std::optional<std::uint64_t> connection;
 	};
@@ -172,11 +172,6 @@ struct Hub::Impl {
 		std::shared_ptr<Connection> conn;
 		std::string lastError;
 		SendMode mode = SendMode::Pitch;  // What this slot asks its phone for
-	};
-	/// Decoded audio of one connection, waiting to be played. Guarded by audioMutex.
-	struct AudioStream {
-		std::deque<float> pcm;
-		bool primed = false;  // Playing; false: waiting for kAudioTargetSamples first
 	};
 
 	HubOptions opt;
@@ -205,7 +200,8 @@ struct Hub::Impl {
 	std::map<std::string, std::int64_t> scanIgnored;  // Endpoint -> until when: its port was open, but not a Net Mike
 	// Shared with the audio output thread
 	std::mutex audioMutex;
-	std::map<std::uint64_t, AudioStream> audioStreams;  // By connection id
+	std::vector<VoiceBuffer> voices;  // By slot; kMaxSlots of them, from the constructor on
+	std::vector<float> mixScratch;    // mixAudio()'s caller only
 	// Published for the UI
 	mutable std::mutex viewMutex;
 	HubView published;
@@ -324,6 +320,10 @@ struct Hub::Impl {
 		conn->slot = slot;
 		slots[*slot].conn = conn;
 		slots[*slot].lastError.clear();
+		{
+			std::lock_guard<std::mutex> l(audioMutex);
+			voices[*slot].resetUnderruns();
+		}
 		if (!freeSlot()) endAttempts();
 		return true;
 	}
@@ -541,7 +541,13 @@ struct Hub::Impl {
 		if (type == "error") {
 			c.spoke = true;  // A Net Mike refusing (busy, or another pairing code) is still a Net Mike
 			std::string msg = foreign(getString(j, "message").value_or("unspecified"));
-			return fail(c, "phone refused: " + msg, msg == "authentication failed" ? kAuthRetryUs : kRetryUs);
+			std::int64_t retryUs = msg == "authentication failed" ? kAuthRetryUs : kRetryUs;
+			if (auto p = peers.find(c.peerKey); p != peers.end()) {
+				// The first time, it may only not have noticed yet that its connection to this hub has gone
+				if (msg == "busy" && p->second.busy) retryUs = kBusyRetryUs;
+				p->second.busy = msg == "busy";
+			}
+			return fail(c, "phone refused: " + msg, retryUs);
 		}
 		using Expect = Connection::Expect;
 		if (type == "challenge" && c.expect == Expect::Challenge) {
@@ -559,6 +565,7 @@ struct Hub::Impl {
 			if (!m || !macEqual(*m, mac(opt.pairingCode, "phone-auth", {c.phoneNonce, c.hubNonce})))
 				return fail(c, "phone failed authentication (different pairing code?)", kAuthRetryUs);
 			if (!takeSlot(conn)) return fail(c, "no free slot any more", 0);
+			if (auto p = peers.find(c.peerKey); p != peers.end()) p->second.busy = false;
 			log(title(c) + ": phone " + endpoint(c.host, c.port) + " authenticated, creating peer connection");
 			c.state = SlotState::Negotiating;
 			c.expect = Expect::Answer;
@@ -801,29 +808,32 @@ struct Hub::Impl {
 
 	void pushAudio(Connection const& c, float const* pcm, std::size_t n) {
 		std::lock_guard<std::mutex> l(audioMutex);
-		auto& stream = audioStreams[c.id];
-		stream.pcm.insert(stream.pcm.end(), pcm, pcm + n);
-		if (stream.pcm.size() > kAudioMaxSamples)
-			stream.pcm.erase(stream.pcm.begin(), stream.pcm.end() - static_cast<std::ptrdiff_t>(kAudioTargetSamples));
+		voices[*c.slot].push(pcm, n);
 	}
 
 	void flushAudio(Connection const& c) {
+		if (!c.slot) return;
 		std::lock_guard<std::mutex> l(audioMutex);
-		audioStreams.erase(c.id);
+		voices[*c.slot].end();
+	}
+
+	std::uint64_t audioUnderruns(std::size_t slot) {
+		std::lock_guard<std::mutex> l(audioMutex);
+		return voices[slot].underruns();
+	}
+
+	void readAudio(std::size_t slot, float* out, std::size_t frames) {
+		if (slot >= voices.size()) { std::fill(out, out + frames, 0.0f); return; }
+		std::lock_guard<std::mutex> l(audioMutex);
+		voices[slot].read(out, frames);
 	}
 
 	void mixAudio(float* out, std::size_t frames) {
 		std::fill(out, out + frames, 0.0f);
-		std::lock_guard<std::mutex> l(audioMutex);
-		for (auto& [id, stream]: audioStreams) {
-			if (!stream.primed) {
-				if (stream.pcm.size() < kAudioTargetSamples) continue;
-				stream.primed = true;
-			}
-			std::size_t n = std::min(frames, stream.pcm.size());
-			for (std::size_t i = 0; i < n; ++i) out[i] += stream.pcm[i];
-			stream.pcm.erase(stream.pcm.begin(), stream.pcm.begin() + static_cast<std::ptrdiff_t>(n));
-			if (n < frames) stream.primed = false;  // Ran dry: build up the buffer again before playing on
+		mixScratch.resize(frames);  // Allocates only when the caller asks for more than ever before
+		for (std::size_t slot = 0; slot < voices.size(); ++slot) {
+			readAudio(slot, mixScratch.data(), frames);
+			for (std::size_t i = 0; i < frames; ++i) out[i] += mixScratch[i];
 		}
 		for (std::size_t i = 0; i < frames; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
 	}
@@ -896,7 +906,7 @@ struct Hub::Impl {
 		if (c.rttUs) oss << ", rtt " << static_cast<double>(*c.rttUs) / 1000.0 << " ms";
 		if (c.offsetUs) oss << ", clock offset " << static_cast<double>(*c.offsetUs) / 1000.0 << " ms";
 		if (c.ageMs) oss << ", frame age " << *c.ageMs << " ms";
-		if (c.audioPackets) oss << "; audio packets " << c.audioPackets << ", lost " << c.audioLost;
+		if (c.audioPackets) oss << "; audio packets " << c.audioPackets << ", lost " << c.audioLost << ", ran dry " << audioUnderruns(*c.slot);
 		if (c.audioDb && c.sendingAudio()) oss << ", level " << *c.audioDb << " dB";
 		log(oss.str());
 	}
@@ -995,6 +1005,7 @@ struct Hub::Impl {
 			s.muted = c.muted;
 			s.audioPackets = c.audioPackets;
 			s.audioLost = c.audioLost;
+			if (c.slot) s.audioUnderruns = audioUnderruns(*c.slot);
 			if (c.sendingAudio() && now - c.lastAudioUs < kAudioLevelHoldUs) s.audioDb = c.audioDb;
 			v.slots.push_back(std::move(s));
 		}
@@ -1007,6 +1018,7 @@ Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
 	Impl& s = *self;
 	s.opt = std::move(options);
 	s.slotCount = std::min(s.opt.initialSlots, kMaxSlots);
+	s.voices.assign(kMaxSlots, VoiceBuffer(s.opt.audioBufferMs));
 	s.log("Net Mike hub starting; accepting " + std::to_string(s.slotCount) + " connection(s)");
 	for (auto const& [host, port]: s.opt.manualPeers) s.peerFound(ServiceInfo{"", host, port}, true);
 	if (s.opt.mdns) {
@@ -1058,6 +1070,10 @@ void Hub::setMode(std::size_t slot, SendMode mode) {
 
 void Hub::mixAudio(float* out, std::size_t frames) {
 	self->mixAudio(out, frames);
+}
+
+void Hub::readAudio(std::size_t slot, float* out, std::size_t frames) {
+	self->readAudio(slot, out, frames);
 }
 
 HubView Hub::view() const {
