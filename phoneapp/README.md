@@ -27,7 +27,7 @@ platform 37 and NDK 29.0.14206865. Put `sdk.dir=...` in `local.properties`, or s
 
 Release builds only: optimised native code (the pitch analysis runs in real time) and minified Kotlin. The debug
 variant is switched off, so there is no assembleDebug. With no release key, the release APK is signed with the
-debug key, which `adb install` accepts; use a real key before publishing it.
+debug key, which `adb install` accepts. See `../docs/RELEASING.md` for the release key and for publishing.
 
     ./gradlew :composeApp:run                     # desktop; builds native/ with the system CMake first
     NETMIKE_MIC=tone ./gradlew :composeApp:run --args="--code <pairing code> --name Tone --start"

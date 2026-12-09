@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 appleturnover8
 # Third-party dependencies for Net Mike (a game's hub, the test hub and the phone app's native library).
 #
-# A library installed on this machine is always preferred. A missing one is downloaded only if it is safe to:
+# A library installed on this machine is always preferred. Next comes its git submodule in 3rdparty/, if that is
+# checked out: a fixed commit, the same release as the archive here (the Android app's F-Droid build uses these).
+# Otherwise it is downloaded, only if it is safe to:
 #  - a fixed archive over HTTPS with certificate verification: a release asset, or GitHub's archive of a release
 #    tag when the project publishes no asset. Never a git clone of a branch or tag (tags can be moved, and
 #    submodules would be fetched unpinned); a moved tag's archive fails the hash check instead of being used;
@@ -31,12 +33,24 @@ set_property(CACHE NETMIKE_TLS PROPERTY STRINGS OpenSSL MbedTLS)
 set(CMAKE_TLS_VERIFY ON)      # Off by default before CMake 3.31
 set(CMAKE_TLS_VERSION 1.2)    # Minimum TLS version for downloads (CMake 3.30+)
 
-# Downloads url into the verified cache (unless a file with the right hash is already there), then makes it
-# available with FetchContent. Extra arguments go to FetchContent_Declare.
+get_filename_component(NETMIKE_SUBMODULE_DIR "${CMAKE_CURRENT_LIST_DIR}/../3rdparty" ABSOLUTE)
+
+# Makes a dependency available with FetchContent: from its submodule if that is checked out, else from url, downloaded
+# into the verified cache (unless a file with the right hash is already there). Extra arguments go to
+# FetchContent_Declare.
 function(netmike_download name url sha256)
-	if(NOT NETMIKE_ALLOW_DOWNLOADS AND NOT FETCHCONTENT_SOURCE_DIR_${name})
+	set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # Linked into libnetmike.so (capi/); set for this function only
+	string(TOUPPER "${name}" upper)  # As FetchContent spells it in FETCHCONTENT_SOURCE_DIR_<NAME>
+	set(submodule "${NETMIKE_SUBMODULE_DIR}/${name}")
+	if(NOT FETCHCONTENT_SOURCE_DIR_${upper} AND EXISTS "${submodule}/CMakeLists.txt")
+		message(STATUS "${name}: using the submodule ${submodule}")
+		FetchContent_Declare(${name} SOURCE_DIR "${submodule}" EXCLUDE_FROM_ALL SYSTEM ${ARGN})
+		FetchContent_MakeAvailable(${name})
+		return()
+	endif()
+	if(NOT NETMIKE_ALLOW_DOWNLOADS AND NOT FETCHCONTENT_SOURCE_DIR_${upper})
 		message(FATAL_ERROR "${name} was not found on this machine and NETMIKE_ALLOW_DOWNLOADS is OFF. "
-			"Install it, or point FETCHCONTENT_SOURCE_DIR_${name} at a vetted source tree.")
+			"Install it, check out its submodule, or point FETCHCONTENT_SOURCE_DIR_${upper} at a vetted source tree.")
 	endif()
 	get_filename_component(file "${url}" NAME)
 	set(archive "${NETMIKE_DOWNLOAD_DIR}/${sha256}-${file}")
@@ -49,7 +63,7 @@ function(netmike_download name url sha256)
 			file(REMOVE "${archive}")
 		endif()
 	endif()
-	if(NOT EXISTS "${archive}" AND NOT FETCHCONTENT_SOURCE_DIR_${name})
+	if(NOT EXISTS "${archive}" AND NOT FETCHCONTENT_SOURCE_DIR_${upper})
 		message(STATUS "${name}: not found locally; downloading ${url}")
 		file(DOWNLOAD "${url}" "${archive}.part" EXPECTED_HASH SHA256=${sha256} TLS_VERIFY ON STATUS result)
 		list(GET result 0 code)
@@ -68,7 +82,6 @@ function(netmike_download name url sha256)
 		SYSTEM  # Third-party headers: our warning flags are not for them (installed packages get this already)
 		${ARGN}
 	)
-	set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # Linked into libnetmike.so (capi/); set for this function only
 	FetchContent_MakeAvailable(${name})
 endfunction()
 
@@ -93,9 +106,14 @@ elseif(NETMIKE_TLS STREQUAL "MbedTLS")
 	set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
 	# libdatachannel needs DTLS-SRTP negotiation compiled in, and thread safety
 	set(MBEDTLS_USER_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/mbedtls_user_config.h" CACHE FILEPATH "" FORCE)
-	netmike_download(mbedtls
-		https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
-		bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
+	block()
+		# libdatachannel's build turns this on for everyone (a cache option), so from the second configuration on, two
+		# parts of Mbed TLS (everest and p256m) would become shared libraries of their own
+		set(BUILD_SHARED_LIBS OFF)
+		netmike_download(mbedtls
+			https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+			bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
+	endblock()
 	if(NOT TARGET MbedTLS::MbedTLS)
 		add_library(netmike_mbedtls INTERFACE)
 		target_link_libraries(netmike_mbedtls INTERFACE mbedtls mbedx509 mbedcrypto)

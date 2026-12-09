@@ -1,0 +1,20 @@
+Net Mike turns your phone or tablet into a microphone for a karaoke game on your computer. Scan the QR code the game shows, and sing. No cables, no receivers, no extra hardware.
+
+<b>Net Mike needs a karaoke game that supports it.</b> It was written for Performous, where support is still in development and not yet in a Performous release. Until then you can try the app with the test program in Net Mike's source code. Any karaoke game can add support: the library and the protocol are free and documented.
+
+<b>Features</b>
+
+* Pairing is one QR code: there is no address to find or type.
+* Your phone works out the notes you sing and sends only those, not your voice, so there is little delay.
+* It can use the same pitch detection as Performous, UltraStar Deluxe or Vocaluxe, whichever the game asks for.
+* Between songs, the game can ask for your voice instead, to chat through its speakers.
+* The app always shows what it is sending, and only you control its Mute button.
+* Choose your own player name and colour.
+
+<b>Privacy</b>
+
+* Everything is encrypted, and only the game whose code you scanned can connect.
+* It works on your local network only. There are no accounts, no ads and no tracking.
+* The microphone is on only while you are connected to a game. The camera is used only to scan the QR code.
+
+Your phone and the computer must be on the same network. Keep the app on screen while you sing.

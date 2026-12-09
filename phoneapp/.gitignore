@@ -6,3 +6,7 @@ local.properties
 *.iml
 .idea/
 .netmike-downloads/
+# The release key and its passwords
+keystore.properties
+*.jks
+*.keystore

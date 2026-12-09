@@ -1,0 +1,12 @@
+[submodule "3rdparty/mbedtls"]
+	path = 3rdparty/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls
+[submodule "3rdparty/nlohmann_json"]
+	path = 3rdparty/nlohmann_json
+	url = https://github.com/nlohmann/json
+[submodule "3rdparty/libdatachannel"]
+	path = 3rdparty/libdatachannel
+	url = https://github.com/paullouisageneau/libdatachannel
+[submodule "3rdparty/opus"]
+	path = 3rdparty/opus
+	url = https://github.com/xiph/opus

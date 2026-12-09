@@ -135,7 +135,8 @@ program. The C API covers singing; voice between songs is only in the C++ one so
 | [`vocaluxe/`](vocaluxe) | Vocaluxe's pitch detection, Vocaluxe's own code, which the phone runs when the game asks for it |
 | [`integrations/performous/`](integrations/performous) | How Performous uses the hub: a complete integration to copy from |
 | [`cmake/`](cmake) | Dependency lookup and pinned, SHA-256-verified downloads, and the library targets |
-| [`docs/`](docs) | [API.md](docs/API.md): adding Net Mike to a karaoke game |
+| [`docs/`](docs) | [API.md](docs/API.md): adding Net Mike to a karaoke game. [RELEASING.md](docs/RELEASING.md): releasing the Android app |
+| [`fastlane/`](fastlane) | The app's description and pictures for F-Droid, which only looks there |
 
 ## Platforms
 
@@ -174,8 +175,9 @@ The details are at the top of [`hub/network_scan.hh`](hub/network_scan.hh) and i
 
 ## Version
 
-`VERSION` holds Net Mike's version (currently 1.0.0); the libraries, `testhub` and the app all read it. The wire
-protocol has its own version number (1), which changes only when the protocol does.
+`VERSION` holds Net Mike's version, and the version code Android needs for it; the libraries, `testhub` and the app
+all read it. The wire protocol has its own version number (1), which changes only when the protocol does.
+[docs/RELEASING.md](docs/RELEASING.md) says how to release the app.
 
 ## Licence
 

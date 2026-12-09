@@ -16,6 +16,17 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(ANDROID)
+	# The same source gives the same library wherever it is built, so that F-Droid can check the released APK against
+	# its own build: no paths of this machine in it (from __FILE__ and the like), and no build ID, which depends on them
+	get_filename_component(_netmike_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+	add_compile_options("-ffile-prefix-map=${_netmike_root}=netmike" "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build")
+	foreach(dep mbedtls nlohmann_json libdatachannel opus)  # Downloaded ones as if from their submodules
+		add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}/_deps/${dep}-src=netmike/3rdparty/${dep}")
+	endforeach()
+	add_link_options("LINKER:--build-id=none")
+endif()
+
 include(../../cmake/NetMikeDeps.cmake)
 include(../../cmake/NetMikeTargets.cmake)
 

@@ -16,7 +16,7 @@ kotlin {
     }
 
     android {
-        namespace = "org.karaoke.netmike"
+        namespace = "io.github.appleturnover8.netmike"
         compileSdk = 37
         minSdk = 26
         compilerOptions {
@@ -82,7 +82,7 @@ val buildDesktopNative = tasks.register<Exec>("buildDesktopNative") {
 
 compose.desktop {
     application {
-        mainClass = "org.karaoke.netmike.MainKt"
+        mainClass = "io.github.appleturnover8.netmike.MainKt"
         jvmArgs += "-Dnetmike.native.dir=${nativeBuild.get().asFile.path}"
     }
 }

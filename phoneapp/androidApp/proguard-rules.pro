@@ -1,2 +1,2 @@
 # JNI: the native library binds to these names
--keep class org.karaoke.netmike.NetMikeNative { native <methods>; }
+-keep class io.github.appleturnover8.netmike.NetMikeNative { native <methods>; }
