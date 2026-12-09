@@ -137,9 +137,7 @@ program. The C API covers singing; voice between songs is only in the C++ one so
 | [`testhub/`](testhub) | `testhub`, a console test hub with a live monitor, for trying phones without a game |
 | [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines), and `minimal_hub_c`, the same through the C API |
 | [`phoneapp/`](phoneapp) | The phone app: Kotlin Multiplatform with Compose |
-| [`analyzer/`](analyzer) | Performous' pitch analysis, which the phone runs |
-| [`usdx/`](usdx) | UltraStar Deluxe's pitch detection, ported to C++, which the phone runs when the game asks for it |
-| [`vocaluxe/`](vocaluxe) | Vocaluxe's pitch detection, Vocaluxe's own code, which the phone runs when the game asks for it |
+| [`analyzer/`](analyzer) | The pitch analyses the phone runs: [Performous'](analyzer/performous), and, when the game asks for it, [UltraStar Deluxe's](analyzer/usdx) (ported to C++) or [Vocaluxe's](analyzer/vocaluxe) (Vocaluxe's own code) |
 | [`integrations/performous/`](integrations/performous) | How Performous uses the hub: a complete integration to copy from |
 | [`cmake/`](cmake) | Dependency lookup and pinned, SHA-256-verified downloads, and the library targets |
 | [`docs/`](docs) | [API.md](docs/API.md): adding Net Mike to a karaoke game. [RELEASING.md](docs/RELEASING.md): releasing the Android app |
@@ -202,10 +200,10 @@ Parts that come from elsewhere keep their own licences, all of which can be comb
 
 | Part | Licence |
 |---|---|
-| [`analyzer/`](analyzer): Performous' pitch analysis, copied from Performous | GNU GPL, version 2 or later |
-| [`usdx/`](usdx): UltraStar Deluxe's pitch detection, ported to C++ from USDX | GNU GPL, version 2 or later |
-| [`vocaluxe/PitchTracker/`](vocaluxe/PitchTracker): Vocaluxe's pitch detection, copied from Vocaluxe | GNU GPL, version 3 or later |
-| [`vocaluxe/PitchTracker/FFT/`](vocaluxe/PitchTracker/FFT): the FFT in it, from Audacity, and its `RingBuffer` (`performous/pitch.hh`), from Performous | GNU GPL, version 2 or later |
+| [`analyzer/performous/`](analyzer/performous): Performous' pitch analysis, copied from Performous | GNU GPL, version 2 or later |
+| [`analyzer/usdx/`](analyzer/usdx): UltraStar Deluxe's pitch detection, ported to C++ from USDX | GNU GPL, version 2 or later |
+| [`analyzer/vocaluxe/PitchTracker/`](analyzer/vocaluxe/PitchTracker): Vocaluxe's pitch detection, copied from Vocaluxe | GNU GPL, version 3 or later |
+| [`analyzer/vocaluxe/PitchTracker/FFT/`](analyzer/vocaluxe/PitchTracker/FFT): the FFT in it, from Audacity, and its `RingBuffer` (`performous/pitch.hh`), from Performous | GNU GPL, version 2 or later |
 | The symbols in the phone app (`AppIcons.kt`), from Material Design | Apache License 2.0 |
 | The Gradle wrapper (`phoneapp/gradlew`, `phoneapp/gradle/wrapper/`) | Apache License 2.0 |
 | Libraries the build finds or downloads: libdatachannel, nlohmann/json, Opus, qrcodegen, OpenSSL or Mbed TLS | MPL 2.0, MIT, BSD, MIT, Apache 2.0 |

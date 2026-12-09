@@ -3,11 +3,11 @@
 # Net Mike libraries, shared by the test hub, the phone app's native library and a karaoke game that links the hub.
 # Include after NetMikeDeps.cmake.
 #
-#   performous_analyzer  Performous' own pitch analysis (analyzer/, copied from Performous' game/analyzer.cc and
+#   performous_analyzer  Performous' own pitch analysis (analyzer/performous/, copied from Performous' game/analyzer.cc and
 #                        game/tone.cc), the same code the game uses for microphones. Header: analyzer.hh.
-#   usdx_pitch           UltraStar Deluxe's pitch detection (usdx/), ported from USDX's URecord.pas, for phones a
+#   usdx_pitch           UltraStar Deluxe's pitch detection (analyzer/usdx/), ported from USDX's URecord.pas, for phones a
 #                        USDX hub asks for it. Header: usdx_pitch.hh.
-#   vocaluxe_pitch       Vocaluxe's pitch detection (vocaluxe/): Vocaluxe's own PtAKF, unchanged, and what Vocaluxe
+#   vocaluxe_pitch       Vocaluxe's pitch detection (analyzer/vocaluxe/): Vocaluxe's own PtAKF, unchanged, and what Vocaluxe
 #                        does around it, for phones a Vocaluxe hub asks for it. Header: vocaluxe_pitch.hh.
 #   netmike_common       Wire protocol and mDNS discovery.
 #   netmike_phone        The phone side of a connection (PhoneSession): analysis, Opus encoding and networking.
@@ -38,30 +38,30 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NETMIKE_DIR}/VERSION")
 
 if(NETMIKE_BUILD_PHONE)
-add_library(performous_analyzer STATIC "${NETMIKE_DIR}/analyzer/analyzer.cc" "${NETMIKE_DIR}/analyzer/tone.cc")
+add_library(performous_analyzer STATIC "${NETMIKE_DIR}/analyzer/performous/analyzer.cc" "${NETMIKE_DIR}/analyzer/performous/tone.cc")
 # Consumers only use analyzer.hh (and tone.hh, ringbuffer.hh through it).
 # SYSTEM: Performous' code is not built with Net Mike's warning flags.
-target_include_directories(performous_analyzer SYSTEM PUBLIC "${NETMIKE_DIR}/analyzer")
+target_include_directories(performous_analyzer SYSTEM PUBLIC "${NETMIKE_DIR}/analyzer/performous")
 target_compile_features(performous_analyzer PUBLIC cxx_std_17)
 set_target_properties(performous_analyzer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(performous::analyzer ALIAS performous_analyzer)
 
-add_library(usdx_pitch STATIC "${NETMIKE_DIR}/usdx/usdx_pitch.cc")
-target_include_directories(usdx_pitch PUBLIC "${NETMIKE_DIR}/usdx")
+add_library(usdx_pitch STATIC "${NETMIKE_DIR}/analyzer/usdx/usdx_pitch.cc")
+target_include_directories(usdx_pitch PUBLIC "${NETMIKE_DIR}/analyzer/usdx")
 target_compile_features(usdx_pitch PUBLIC cxx_std_17)
 set_target_properties(usdx_pitch PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(usdx::pitch ALIAS usdx_pitch)
 
-# Vocaluxe's code (vocaluxe/PitchTracker), as Vocaluxe has it, without Net Mike's warning flags: SYSTEM, a library
+# Vocaluxe's code (analyzer/vocaluxe/PitchTracker), as Vocaluxe has it, without Net Mike's warning flags: SYSTEM, a library
 # of its own, and none of its warnings
-add_library(vocaluxe_ptakf STATIC "${NETMIKE_DIR}/vocaluxe/PitchTracker/ptAKF.cpp"
-	"${NETMIKE_DIR}/vocaluxe/PitchTracker/FFT/FFT.cpp" "${NETMIKE_DIR}/vocaluxe/PitchTracker/FFT/RealFFTf.cpp")
-target_include_directories(vocaluxe_ptakf SYSTEM PUBLIC "${NETMIKE_DIR}/vocaluxe/PitchTracker")
+add_library(vocaluxe_ptakf STATIC "${NETMIKE_DIR}/analyzer/vocaluxe/PitchTracker/ptAKF.cpp"
+	"${NETMIKE_DIR}/analyzer/vocaluxe/PitchTracker/FFT/FFT.cpp" "${NETMIKE_DIR}/analyzer/vocaluxe/PitchTracker/FFT/RealFFTf.cpp")
+target_include_directories(vocaluxe_ptakf SYSTEM PUBLIC "${NETMIKE_DIR}/analyzer/vocaluxe/PitchTracker")
 target_compile_options(vocaluxe_ptakf PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
 target_compile_features(vocaluxe_ptakf PUBLIC cxx_std_17)
 set_target_properties(vocaluxe_ptakf PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(vocaluxe_pitch STATIC "${NETMIKE_DIR}/vocaluxe/vocaluxe_pitch.cc")
-target_include_directories(vocaluxe_pitch PUBLIC "${NETMIKE_DIR}/vocaluxe")
+add_library(vocaluxe_pitch STATIC "${NETMIKE_DIR}/analyzer/vocaluxe/vocaluxe_pitch.cc")
+target_include_directories(vocaluxe_pitch PUBLIC "${NETMIKE_DIR}/analyzer/vocaluxe")
 target_link_libraries(vocaluxe_pitch PRIVATE vocaluxe_ptakf)
 target_compile_features(vocaluxe_pitch PUBLIC cxx_std_17)
 set_target_properties(vocaluxe_pitch PROPERTIES POSITION_INDEPENDENT_CODE ON)

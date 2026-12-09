@@ -2,7 +2,7 @@
 
 A C++ port of the pitch detection in UltraStar Deluxe (USDX, https://github.com/UltraStar-Deluxe/USDX), so that a
 phone can give a USDX hub the same notes a wired microphone in USDX would. The phone runs it when the hub asks for
-`"usdx-analyzer"` (`HubOptions::analyzer = PitchAnalyzer::Usdx`); otherwise it runs Performous' (`../analyzer`).
+`"usdx-analyzer"` (`HubOptions::analyzer = PitchAnalyzer::Usdx`); otherwise it runs Performous' (`../performous`).
 
 | File | What it is |
 |---|---|
@@ -19,7 +19,7 @@ Not ported, because they stay in the game: USDX's microphone boost (`BoostBuffer
 phone sends the window's peak level instead, and reports no tone only below -50 dBFS (under USDX's lowest threshold,
 5%, even at its strongest boost, +18 dB). The game applies its own threshold and boost to that level.
 
-Built as the `usdx_pitch` library (see `../cmake/NetMikeTargets.cmake`). Only the phone side links it.
+Built as the `usdx_pitch` library (see `../../cmake/NetMikeTargets.cmake`). Only the phone side links it.
 
 UltraStar Deluxe is licensed under the GNU GPL, version 2 or (at your option) any later version, and so are these
 files. The copyright in the algorithm belongs to the UltraStar Deluxe developers (see USDX's COPYRIGHT file).

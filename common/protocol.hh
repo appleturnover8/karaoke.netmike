@@ -79,11 +79,11 @@ std::optional<SendMode> parseSendMode(std::string_view text);
 /// The pitch analysis a phone runs, which the hub chooses, so that a phone scores as the game's wired microphones do.
 /// What a pitch frame (PitchFrame) holds depends on it:
 ///   Performous: Performous' Analyzer. freq: the tone's frequency, any value; stableDb: its stable level, dB.
-///   Usdx:       UltraStar Deluxe's (usdx/usdx_pitch.hh). freq: exactly the frequency of the semitone found
+///   Usdx:       UltraStar Deluxe's (analyzer/usdx/usdx_pitch.hh). freq: exactly the frequency of the semitone found
 ///               (440 Hz * 2^(n/12)), C2 to C6; stableDb: the loudest sample of the 4096-sample window, dBFS
 ///               (20 log10). The phone reports no tone only below kUsdxFloorDb; USDX's own threshold (5% to 60%)
 ///               and microphone boost are the game's to apply, to that level.
-///   Vocaluxe:   Vocaluxe's (vocaluxe/vocaluxe_pitch.hh). freq: exactly the frequency of the semitone found
+///   Vocaluxe:   Vocaluxe's (analyzer/vocaluxe/vocaluxe_pitch.hh). freq: exactly the frequency of the semitone found
 ///               (65.4064 Hz * 1.05946309436^n, n = ToneAbs), C2 to G#6: the median of the newest three 2048-sample
 ///               windows at 44.1 kHz, as Vocaluxe reads it each beat; it changes every 1024 samples (23 ms) and the
 ///               frames in between repeat it. stableDb: the newest window's loudest sample in its newer half, dBFS

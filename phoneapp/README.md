@@ -2,7 +2,7 @@
 
 Turns a phone or tablet into a microphone for a computer: for a karaoke game such as Performous, or, through the Net Mike
 Daemon (`../daemon`, a Microphone Receiver), for any program. For a game, the app analyses the microphone itself, with the same pitch
-analysis Performous uses (`../analyzer`, copied from Performous), and sends only the pitch over the LAN. A game that asks for another analysis gets it: UltraStar Deluxe's (`../usdx`) or Vocaluxe's (`../vocaluxe`).
+analysis Performous uses (`../analyzer/performous`, copied from Performous), and sends only the pitch over the LAN. A game that asks for another analysis gets it: UltraStar Deluxe's (`../analyzer/usdx`) or Vocaluxe's (`../analyzer/vocaluxe`).
 
 Kotlin Multiplatform with Compose: Android, and a desktop JVM build for trying it without a phone.
 

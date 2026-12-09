@@ -15,7 +15,7 @@ Shared with the phone app (`../phoneapp`):
 
   * `../common/protocol.hh`: the wire protocol, documented at the top.
   * `../common/phone_session.hh`: the phone side: listen, advertise, authenticate the hub, answer its WebRTC offer, and
-    stream pitch from Performous' own `Analyzer` (`../analyzer`, built as the `performous_analyzer` library).
+    stream pitch from Performous' own `Analyzer` (`../analyzer/performous`, built as the `performous_analyzer` library).
   * `../common/discovery.hh`: mDNS browse and publish through Avahi.
   * `../cmake/`: dependency lookup and download (`NetMikeDeps.cmake`) and the library targets (`NetMikeTargets.cmake`).
 

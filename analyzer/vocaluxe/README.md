@@ -2,7 +2,7 @@
 
 Vocaluxe's own pitch detection (https://github.com/Vocaluxe/Vocaluxe), so that a phone can give a Vocaluxe hub the
 same notes a wired microphone in Vocaluxe would. The phone runs it when the hub asks for `"vocaluxe-analyzer"`
-(`HubOptions::analyzer = PitchAnalyzer::Vocaluxe`); otherwise it runs Performous' (`../analyzer`).
+(`HubOptions::analyzer = PitchAnalyzer::Vocaluxe`); otherwise it runs Performous' (`../performous`).
 
 | File | What it is |
 |---|---|
@@ -32,9 +32,9 @@ afresh when switched to: its first result comes 2048 samples (46 ms) later.
 
 **`performous/pitch.hh`** has the `RingBuffer` of Vocaluxe's copy of Performous' `pitch.hh`, unchanged, and leaves
 out the rest (Vocaluxe's copy of Performous' analyser, which `PtAKF` does not use and which would clash with
-`../analyzer`). Two differences, neither of which changes what `PtAKF` computes:
+`../performous`). Two differences, neither of which changes what `PtAKF` computes:
 
-- `RingBuffer` is in a namespace, brought into the global one: `../analyzer` has another `RingBuffer`.
+- `RingBuffer` is in a namespace, brought into the global one: `../performous` has another `RingBuffer`.
 - `std::abs` is brought into the global namespace. `ptAKF.cpp` measures the volume with an unqualified
   `abs(float)`. Visual C++ (Vocaluxe's Windows build) and LLVM's libc++ (Android) declare that globally; GCC's
   libstdc++ declares there only C's `abs(int)`, which turns every sample into 0. Built with GCC as it is, `PtAKF`
@@ -52,7 +52,7 @@ Known in the original and kept: `PtAKF`'s tables, and the FFT's cache of tables,
 (8 KB) when the last `PtAKF` goes.
 
 Built as the `vocaluxe_ptakf` library (Vocaluxe's files, without Net Mike's warnings) and `vocaluxe_pitch` (see
-`../cmake/NetMikeTargets.cmake`). Only the phone side links them.
+`../../cmake/NetMikeTargets.cmake`). Only the phone side links them.
 
 **Licences.** Vocaluxe is licensed under the GNU GPL, version 3 or (at your option) any later version (Vocaluxe's
 `LICENSE.txt`, and the notice in `ptAKF.cpp`), and so are these files, except:

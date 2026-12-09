@@ -6,11 +6,11 @@
 // Stands in for Vocaluxe's PitchTracker/performous/pitch.hh, which ptAKF.h includes. Of that file ptAKF uses only
 // RingBuffer, so this has only RingBuffer, copied unchanged from it (Vocaluxe commit eeb19bf7). The rest of the
 // original is Vocaluxe's copy of Performous' analyser, a separate pitch detection that Net Mike has in its own,
-// newer copy (analyzer/ at the top of Net Mike); with both, a phone would hold two different classes Analyzer and Tone.
+// newer copy (analyzer/performous/ in Net Mike); with both, a phone would hold two different classes Analyzer and Tone.
 //
 // Two differences from the original, neither of which changes what ptAKF computes:
 //
-// - RingBuffer is in a namespace (and brought into the global one for ptAKF.h): Net Mike's analyzer/ has a different
+// - RingBuffer is in a namespace (and brought into the global one for ptAKF.h): Net Mike's analyzer/performous/ has a different
 //   class template RingBuffer in the global namespace, and one program may not hold two.
 // - std::abs is brought into the global namespace. ptAKF.cpp measures the volume with an unqualified abs(float).
 //   Visual C++ (Vocaluxe's Windows build) declares abs(float) globally in <cmath>, and so does LLVM's libc++
