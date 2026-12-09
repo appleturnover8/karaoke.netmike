@@ -1,0 +1,16 @@
+# The Net Mike Daemon, for one user's session: systemctl --user enable --now netmiked
+[Unit]
+Description=Net Mike Daemon (Microphone Receiver: phones as microphones)
+Wants=pipewire.service
+After=pipewire.service
+
+[Service]
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/netmiked
+Restart=on-failure
+RestartSec=5
+# Wrong settings: starting again would not help
+RestartPreventExitStatus=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
