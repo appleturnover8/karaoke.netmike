@@ -166,7 +166,9 @@ namespace {
 					print("Microphones added to PipeWire: " + std::to_string(settings.mics));
 					lastError.clear();
 				} catch (std::exception const& e) {
-					if (lastError != e.what()) print(std::string("No microphones yet: ") + e.what() + "; trying again every second");
+					if (lastError.empty()) print(std::string("No microphones yet: ") + e.what() + "; trying again every second. "
+					  "netmiked needs PipeWire as the sound server: PulseAudio alone, or ALSA alone, will not do");
+					else if (lastError != e.what()) print(std::string("No microphones yet: ") + e.what() + "; trying again every second");
 					lastError = e.what();
 				}
 			}

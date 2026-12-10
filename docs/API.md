@@ -147,7 +147,7 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 | `NETMIKE_BUILD_TESTHUB` | ON on its own, OFF as a subproject | Build `testhub` (needs ncursesw, PortAudio and qrcodegen) |
 | `NETMIKE_BUILD_EXAMPLES` | ON on its own, OFF as a subproject | Build `minimal_hub`, and `minimal_hub_c` if the C library is built |
 | `NETMIKE_BUILD_CAPI` | ON on its own, OFF as a subproject | Build `libnetmike`, the hub as a shared library with a C API (`netmike::c`, see [14](#14-c-api)) |
-| `NETMIKE_BUILD_DAEMON` | ON on its own on Linux, else OFF | Build `netmiked`, the Net Mike Daemon ([daemon/README.md](../daemon/README.md)). Left out, with a warning, if PipeWire's development files are missing |
+| `NETMIKE_BUILD_DAEMON` | ON on its own on Linux, else OFF | Build `netmiked`, the Net Mike Daemon ([daemon/README.md](../daemon/README.md)). Left out, with a warning, if PipeWire's development files are missing. It runs only where PipeWire is the sound server |
 | `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone` and its pitch analyses: `performous_analyzer`, `usdx_pitch`, `vocaluxe_pitch`) |
 
 ### Built on its own

@@ -10,6 +10,7 @@ if(PkgConfig_FOUND)
 endif()
 if(NOT PIPEWIRE_FOUND)
 	message(WARNING "netmiked is not built: it needs PipeWire's development files (Debian, Ubuntu: libpipewire-0.3-dev). "
+		"It also needs PipeWire as the sound server when it runs: PulseAudio alone, or ALSA alone, will not do. "
 		"-DNETMIKE_BUILD_DAEMON=OFF leaves it out without this warning.")
 	return()
 endif()

@@ -11,7 +11,12 @@ is more exact and does not depend on the delay.
 
 ## Build and install
 
-Needs PipeWire 0.3.50 or later, and what the hub library needs ([API.md, section 3](../docs/API.md#3-building-the-hub-library)).
+**Needs PipeWire as the sound server**, as most Linux distributions now have it (Debian 12 and later, Ubuntu 22.10 and
+later, Fedora). On a computer with PulseAudio alone (Ubuntu 22.04, Linux Mint 21, Debian 11), or ALSA alone, the daemon
+cannot add its microphones. `pactl info | grep "Server Name"` says which one a computer has: "PulseAudio (on PipeWire …)"
+is PipeWire.
+
+Building needs PipeWire 0.3.50 or later, and what the hub library needs ([API.md, section 3](../docs/API.md#3-building-the-hub-library)).
 On Debian or Ubuntu:
 
     sudo apt install build-essential cmake pkg-config libssl-dev libopus-dev nlohmann-json3-dev libavahi-client-dev \
