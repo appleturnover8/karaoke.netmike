@@ -34,6 +34,14 @@ enum class SlotState {
 };
 char const* toString(SlotState state);
 
+/// How much a log line matters (HubOptions::logWithLevel)
+enum class LogLevel {
+	Detail,   ///< For finding out what went wrong: each handshake step, statistics every 5 s, mDNS, a failure repeated
+	Info,     ///< What a person running the game would want to see: phones found, joining, muted, leaving; hub start, stop
+	Problem   ///< A phone could not connect (once for each reason), mDNS unavailable, a refused address
+};
+char const* toString(LogLevel level);
+
 struct PitchPoint {
 	std::int64_t hubUs = 0;  ///< Capture time mapped onto the hub's clock
 	float freq = 0.0f;       ///< Hz, 0 = no tone
@@ -93,7 +101,10 @@ struct HubOptions {
 	/// Colours (0xRRGGBB) that other microphones already show. A phone that asks for a colour too like one of these,
 	/// or like another phone's, is given the nearest colour that is not (see distinctColour).
 	std::vector<std::uint32_t> reservedColours;
-	std::function<void(std::string const&)> log;  ///< Called from the worker and discovery threads
+	std::function<void(std::string const&)> log;  ///< Every log line. Called from the worker and discovery threads
+	/// Every log line with how much it matters, for a game that shows only some (LogLevel::Detail is most of them).
+	/// When set, called instead of log; from the same threads.
+	std::function<void(LogLevel, std::string const&)> logWithLevel;
 	/// A phone's player joined (said hello) or left (its connection ended, or the hub stopped). Called from the worker
 	/// thread; slot is 0-based.
 	std::function<void(std::size_t slot, std::string const& playerName, bool joined)> onPlayer;

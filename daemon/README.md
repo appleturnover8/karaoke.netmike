@@ -28,7 +28,8 @@ service file holds it.
 
 ## Use
 
-    netmiked                                    # in a terminal: shows the pairing QR code, then what happens
+    netmiked                                    # in a terminal: shows the pairing QR code, then what happens;
+                                                # Enter shows the QR code again
     systemctl --user enable --now netmiked      # or as a service, from now on at every login
     netmiked --pair                             # shows the pairing QR code while the service runs
     journalctl --user -u netmiked               # the service's log
@@ -40,6 +41,10 @@ The pairing code is kept in `~/.local/state/netmike/pairing-code`, so it stays t
 printed QR code goes on working. When the connection is lost (Wi-Fi out of reach, or the daemon restarting), the app waits
 1 minute to be connected again. After that, or after Disconnect, its Reconnect button does without scanning. Anyone on the
 local network who has the code can connect a phone. `netmiked --new-code` makes a new one; then restart the daemon.
+
+The log has what a person needs: phones found, joining, leaving and muting, PipeWire, and what went wrong, said once
+however often it happens again. `--verbose` adds every step of each connection, statistics every 5 seconds and
+libdatachannel's messages. The pairing code is never logged: as a service, `netmiked --pair` shows it.
 
 ## Settings
 

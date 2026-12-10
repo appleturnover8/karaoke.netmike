@@ -345,6 +345,17 @@ warns its user with a red "Sending Voice" button. Performous does not use audio 
 with their reason, and every 5 seconds per connection a statistics line (frames, lost, round trip, clock offset,
 frame age). Performous logs the statistics lines (they contain `" stats: "`) at debug level and the rest at info.
 
+`HubOptions::logWithLevel`, when set, gets the same lines instead, each with how much it matters (`LogLevel`):
+
+| Level | Lines |
+|---|---|
+| `Detail` | Most of them: each handshake step, the statistics, mDNS and network scan progress, what a phone sends, and a failure that happened the same way last time (a phone that cannot be reached is tried every 3 seconds) |
+| `Info` | The hub starting and stopping, phones found and no longer advertised, disconnections with their reason, a phone muting or unmuting, a phone saying it is busy with another hub, a network scan starting and finishing |
+| `Problem` | A phone failing to connect (the first time for each reason): wrong pairing code, no answer, a refused address; mDNS unavailable; an error in the hub's thread |
+
+Players joining and leaving are `onPlayer`'s: hello is a `Detail` line. A game that shows its log to players can show
+`Info` and `Problem` and keep `Detail` for a file, as `netmiked` does without `--verbose`.
+
 ### 5.9 Shutting down
 
 Destroy the `Hub`: it closes every connection, tells `onPlayer` that each player left, and joins its thread. Keep
@@ -408,7 +419,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `view`, `latestPitch`, `slotColour` | Any |
 | `mixAudio` | One thread at a time (the audio callback). It holds a lock only briefly. |
 | `readAudio` | One thread at a time for each slot. It holds a lock only briefly. |
-| `HubOptions::log` | Called from the worker thread, and from the thread that constructs or destroys the hub (for "starting" and "stopped" lines). |
+| `HubOptions::log`, `logWithLevel` | Called from the worker thread, and from the thread that constructs or destroys the hub (for "starting" and "stopped" lines). |
 | `HubOptions::onPlayer` | Called from the worker thread, including during `~Hub()`. |
 
 ### 6.2 `HubOptions`
@@ -424,6 +435,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `std::size_t initialSlots` | `0` | Slots at start. 0 accepts no phones. |
 | `std::vector<std::uint32_t> reservedColours` | empty | Colours (`0xRRGGBB`) other microphones show; phones are kept apart from them |
 | `std::function<void(std::string const&)> log` | none | Log lines |
+| `std::function<void(LogLevel, std::string const&)> logWithLevel` | none | Log lines with their level ([5.8](#58-logging)); when set, called instead of `log` |
 | `std::function<void(std::size_t slot, std::string const& playerName, bool joined)> onPlayer` | none | A player joined (said hello) or left |
 
 ### 6.3 `PitchPoint`

@@ -40,6 +40,15 @@ char const* toString(SlotState state) {
 	return "?";
 }
 
+char const* toString(LogLevel level) {
+	switch (level) {
+	  case LogLevel::Detail: return "detail";
+	  case LogLevel::Info: return "info";
+	  case LogLevel::Problem: return "problem";
+	}
+	return "?";
+}
+
 namespace {
 	constexpr std::int64_t kHandshakeTimeoutUs = 15'000'000;
 	constexpr std::int64_t kRetryUs = 3'000'000;          // After a dropped or failed connection
@@ -149,6 +158,7 @@ struct Hub::Impl {
 		std::optional<SendMode> phoneMode;
 		std::optional<PitchAnalyzer> phoneAnalyzer;
 		bool muted = false;
+		bool stateKnown = false;  ///< The phone has said what it sends ("state")
 		// Audio
 		std::unique_ptr<OpusDecoder, OpusDecoderDeleter> decoder;
 		bool haveAudioSeq = false;
@@ -165,6 +175,7 @@ struct Hub::Impl {
 		bool manual = false, present = true;
 		bool scanned = false;  ///< Found by the fallback network scan: only an open port until it speaks
 		bool busy = false;     ///< Said so the last time
+		std::string lastFailure;  ///< Why the last attempt failed, until one authenticates: the same again is a detail
 		std::int64_t nextAttemptUs = 0;
 		std::optional<std::uint64_t> connection;
 	};
@@ -220,7 +231,10 @@ struct Hub::Impl {
 		if (slot < latest.size()) latest[slot] = point;
 	}
 
-	void log(std::string const& msg) { if (opt.log) opt.log(msg); }
+	void log(std::string const& msg, LogLevel level = LogLevel::Detail) {
+		if (opt.logWithLevel) opt.logWithLevel(level, msg);
+		else if (opt.log) opt.log(msg);
+	}
 
 	/// Tells HubOptions::onPlayer that the player of c has left, if it was told that one joined
 	void left(Connection& c) {
@@ -257,9 +271,9 @@ struct Hub::Impl {
 				tasks.swap(queue->tasks);
 			}
 			for (auto& task: tasks) {
-				try { task(); } catch (std::exception const& e) { log(std::string("Worker task failed: ") + e.what()); }
+				try { task(); } catch (std::exception const& e) { log(std::string("Worker task failed: ") + e.what(), LogLevel::Problem); }
 			}
-			try { tick(); } catch (std::exception const& e) { log(std::string("Worker tick failed: ") + e.what()); }
+			try { tick(); } catch (std::exception const& e) { log(std::string("Worker tick failed: ") + e.what(), LogLevel::Problem); }
 		}
 		for (auto& [id, conn]: connections) {
 			teardown(*conn);
@@ -370,7 +384,7 @@ struct Hub::Impl {
 		scanRunning = true;
 		++scansTotal;
 		log("Network scan #" + std::to_string(scansTotal) + " starting. FALLBACK ONLY, because " + why + ": trying TCP port "
-		  + std::to_string(kDefaultPort) + " on the local network to find phones that mDNS has not (see network_scan.hh)");
+		  + std::to_string(kDefaultPort) + " on the local network to find phones that mDNS has not (see network_scan.hh)", LogLevel::Info);
 		std::weak_ptr<Queue> q = queue;
 		scanThread = std::thread([this, q] {
 			auto line = [this, q](std::string const& text) { netmike::post(q, [this, text] { log("Network scan: " + text); }); };
@@ -386,7 +400,7 @@ struct Hub::Impl {
 		lastScanEndUs = now;
 		std::set<std::string> found;
 		if (!r.error.empty()) {
-			log("Network scan #" + std::to_string(scansTotal) + " could not run: " + r.error);
+			log("Network scan #" + std::to_string(scansTotal) + " could not run: " + r.error, LogLevel::Problem);
 		} else {
 			std::string list;
 			for (std::string const& host: r.open) {
@@ -403,7 +417,7 @@ struct Hub::Impl {
 			std::ostringstream secs;
 			secs << std::fixed << std::setprecision(1) << static_cast<double>(r.elapsedUs) / 1e6;
 			log("Network scan #" + std::to_string(scansTotal) + " finished in " + secs.str() + " s: " + std::to_string(r.probed) + " addresses tried, port open on " + std::to_string(r.open.size())
-			  + (list.empty() ? "" : ": " + list));
+			  + (list.empty() ? "" : ": " + list), LogLevel::Info);
 		}
 		lastScanFound = found.size();
 		// Scanned peers this scan did not find again are gone, once not connected
@@ -441,7 +455,7 @@ struct Hub::Impl {
 	void setSlotCount(std::size_t count) {
 		count = std::min(count, kMaxSlots);
 		if (count == slotCount) return;
-		log("Accepting " + std::to_string(count) + " Net Mike connection(s)" + (count == 0 ? " (not accepting)" : ""));
+		log("Accepting " + std::to_string(count) + " Net Mike connection(s)" + (count == 0 ? " (not accepting)" : ""), LogLevel::Info);
 		for (std::size_t i = count; i < slotCount; ++i) {
 			if (slots[i].conn) fail(*slots[i].conn, "slot removed", 0);
 			slots[i].lastError.clear();
@@ -455,7 +469,7 @@ struct Hub::Impl {
 		auto [it, inserted] = peers.try_emplace(key);
 		Peer& p = it->second;
 		if (inserted || p.host != info.host || p.port != info.port) {
-			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + foreign(info.name) + "\" ") + "at " + endpoint(info.host, info.port));
+			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + foreign(info.name) + "\" ") + "at " + endpoint(info.host, info.port), LogLevel::Info);
 			p.nextAttemptUs = 0;  // What went wrong at another address says nothing about this one
 		}
 		p.label = manual ? endpoint(info.host, info.port) : info.name;
@@ -468,7 +482,7 @@ struct Hub::Impl {
 	void peerLost(std::string const& name) {
 		auto it = peers.find("mdns:" + name);
 		if (it == peers.end()) return;
-		log("Net Mike \"" + foreign(name) + "\" is no longer advertised");
+		log("Net Mike \"" + foreign(name) + "\" is no longer advertised", LogLevel::Info);
 		it->second.present = false;
 		if (!it->second.connection) peers.erase(it);  // A live connection keeps going until it drops
 	}
@@ -479,7 +493,7 @@ struct Hub::Impl {
 	bool connect(std::string const& key, Peer& peer, std::int64_t now) {
 		std::string where = endpoint(peer.host, peer.port);
 		if (!isLocalAddress(peer.host)) {
-			log("Refusing " + where + ": not a local network address");
+			log("Refusing " + where + ": not a local network address", LogLevel::Problem);
 			setFreeSlotError("refused " + where + " (not local)");
 			peer.nextAttemptUs = now + kRefusedRetryUs;
 			return false;
@@ -565,7 +579,10 @@ struct Hub::Impl {
 			if (!m || !macEqual(*m, mac(opt.pairingCode, "phone-auth", {c.phoneNonce, c.hubNonce})))
 				return fail(c, "phone failed authentication (different pairing code?)", kAuthRetryUs);
 			if (!takeSlot(conn)) return fail(c, "no free slot any more", 0);
-			if (auto p = peers.find(c.peerKey); p != peers.end()) p->second.busy = false;
+			if (auto p = peers.find(c.peerKey); p != peers.end()) {
+				p->second.busy = false;
+				p->second.lastFailure.clear();
+			}
 			log(title(c) + ": phone " + endpoint(c.host, c.port) + " authenticated, creating peer connection");
 			c.state = SlotState::Negotiating;
 			c.expect = Expect::Answer;
@@ -697,7 +714,7 @@ struct Hub::Impl {
 			}
 			if (!canRun)
 				log(title(c) + ": this phone cannot run " + toString(opt.analyzer) + " (an older app?); it sends "
-				  + toString(*c.phoneAnalyzer) + "'s pitch");
+				  + toString(*c.phoneAnalyzer) + "'s pitch", LogLevel::Info);
 		} else if (type == "pong") {
 			auto pid = getInt(j, "id");
 			auto t2 = getInt(j, "t2");
@@ -723,6 +740,9 @@ struct Hub::Impl {
 			if (!m || mu == j.end() || !mu->is_boolean()) return;
 			bool const wasPitch = c.sendingPitch(), wasAudio = c.sendingAudio();
 			bool const changed = c.phoneMode != m || c.muted != mu->get<bool>();
+			// Muting or unmuting is news; what the phone sends at first is not
+			bool const mutedChanged = c.stateKnown && c.muted != mu->get<bool>();
+			c.stateKnown = true;
 			c.phoneMode = *m;
 			c.muted = mu->get<bool>();
 			// Frames not sent in the meantime are not lost: restart the sequence checks when sending resumes
@@ -735,7 +755,8 @@ struct Hub::Impl {
 			}
 			if (changed) {
 				log(title(c) + ": phone is " + (c.muted ? std::string("muted") : std::string("sending ") + toString(*m))
-				  + (!c.muted && *m != slots[*c.slot].mode ? std::string(" (asked for ") + toString(slots[*c.slot].mode) + ")" : ""));
+				  + (!c.muted && *m != slots[*c.slot].mode ? std::string(" (asked for ") + toString(slots[*c.slot].mode) + ")" : ""),
+				  mutedChanged ? LogLevel::Info : LogLevel::Detail);
 			}
 		}
 	}
@@ -924,7 +945,15 @@ struct Hub::Impl {
 	void fail(Connection& c, std::string const& reason, std::int64_t retryUs) {
 		auto const keep = find(c.id);  // c must outlive this function
 		if (!keep) return;             // Ended already
-		log(title(c) + ": " + (c.state == SlotState::Connected ? "disconnected: " : "failed: ") + reason);
+		bool const connected = c.state == SlotState::Connected;
+		auto p = peers.find(c.peerKey);
+		// A phone that keeps failing the same way is tried again every few seconds: say so once
+		LogLevel level = connected || retryUs == 0 || reason == "phone refused: busy" ? LogLevel::Info : LogLevel::Problem;
+		if (p != peers.end() && !connected) {
+			if (p->second.lastFailure == reason) level = LogLevel::Detail;
+			p->second.lastFailure = reason;
+		}
+		log(title(c) + ": " + (connected ? "disconnected: " : "failed: ") + reason, level);
 		teardown(c);
 		left(c);
 		flushAudio(c);
@@ -936,7 +965,6 @@ struct Hub::Impl {
 		} else {
 			setFreeSlotError(reason);
 		}
-		auto p = peers.find(c.peerKey);
 		if (p != peers.end()) {
 			p->second.connection.reset();
 			p->second.nextAttemptUs = nowUs() + retryUs;
@@ -1019,7 +1047,7 @@ Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
 	s.opt = std::move(options);
 	s.slotCount = std::min(s.opt.initialSlots, kMaxSlots);
 	s.voices.assign(kMaxSlots, VoiceBuffer(s.opt.audioBufferMs));
-	s.log("Net Mike hub starting; accepting " + std::to_string(s.slotCount) + " connection(s)");
+	s.log("Net Mike hub starting; accepting " + std::to_string(s.slotCount) + " connection(s)", LogLevel::Info);
 	for (auto const& [host, port]: s.opt.manualPeers) s.peerFound(ServiceInfo{"", host, port}, true);
 	if (s.opt.mdns) {
 		std::weak_ptr<Queue> q = s.queue;
@@ -1028,7 +1056,7 @@ Hub::Hub(HubOptions options): self(std::make_unique<Impl>()) {
 			post(q, [&s, added, info] { added ? s.peerFound(info, false) : s.peerLost(info.name); });
 		  },
 		  [&s, q](std::string const& line) { post(q, [&s, line] { s.log("mDNS: " + sanitiseName(line, 300)); }); });
-		if (!s.browser->available()) s.log("mDNS unavailable: " + s.browser->error());
+		if (!s.browser->available()) s.log("mDNS unavailable: " + s.browser->error(), LogLevel::Problem);
 	}
 	s.publish(nowUs());
 	s.worker = std::thread([&s] { s.run(); });
@@ -1045,7 +1073,7 @@ Hub::~Hub() {
 	self->queue->cv.notify_all();
 	if (self->worker.joinable()) self->worker.join();
 	if (self->scanThread.joinable()) self->scanThread.join();  // Only the worker starts it, so only now is it settled
-	self->log("Net Mike hub stopped");
+	self->log("Net Mike hub stopped", LogLevel::Info);
 }
 
 void Hub::setSlotCount(std::size_t count) {
