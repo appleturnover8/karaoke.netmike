@@ -460,4 +460,11 @@ std::string sanitiseName(std::string_view name, std::size_t maxChars) {
 	return out.substr(first, out.find_last_not_of(' ') - first + 1);
 }
 
+std::string quoteForeign(std::string_view text, std::size_t maxChars) {
+	std::string inner = sanitiseName(text, maxChars);
+	std::replace(inner.begin(), inner.end(), '[', '(');
+	std::replace(inner.begin(), inner.end(), ']', ')');
+	return "[" + inner + "]";
+}
+
 }  // namespace netmike

@@ -356,7 +356,7 @@ struct PhoneSession::Impl {
 			return dismiss(v);
 		}
 		if (std::string type = getString(j, "t").value_or(""); type != "auth") {
-			turnAway("unexpected signalling message \"" + sanitiseName(type) + "\"");
+			turnAway("unexpected signalling message " + quoteForeign(type, 24));
 			return dismiss(v);
 		}
 		auto nonce = getString(j, "nonce");
@@ -390,7 +390,7 @@ struct PhoneSession::Impl {
 		if (j.is_discarded() || !j.is_object()) return endSession("malformed signalling message", true);
 		std::string type = getString(j, "t").value_or("");
 		if (type != "offer" || expect != Expect::Offer)
-			return endSession("unexpected signalling message \"" + sanitiseName(type) + "\"", true);
+			return endSession("unexpected signalling message " + quoteForeign(type, 24), true);
 		auto sdp = getString(j, "sdp");
 		auto m = getString(j, "mac");
 		if (!sdp || !m || !macEqual(*m, mac(opt.code, "offer", {phoneNonce, hubNonce, *sdp})))
@@ -465,7 +465,7 @@ struct PhoneSession::Impl {
 						auto rgb = parseColour(colour);
 						st.colour = rgb ? formatColour(*rgb) : "";
 					}
-					log("Welcome: slot " + std::to_string(slot) + ", colour " + sanitiseName(colour));
+					log("Welcome: slot " + std::to_string(slot) + ", colour " + quoteForeign(colour, 24));
 				} else if (type == "mode") {
 					auto asked = parseSendMode(getString(j, "mode").value_or(""));
 					if (!asked) return;
@@ -479,7 +479,7 @@ struct PhoneSession::Impl {
 				} else if (type == "analyzer") {
 					auto asked = parsePitchAnalyzer(getString(j, "name").value_or(""));
 					if (!asked) {
-						log("The hub asked for an unknown pitch analysis \"" + sanitiseName(getString(j, "name").value_or("")) + "\"; keeping " + toString(analyzerKind.load()));
+						log("The hub asked for an unknown pitch analysis " + quoteForeign(getString(j, "name").value_or(""), 24) + "; keeping " + toString(analyzerKind.load()));
 					} else {
 						PitchAnalyzer old = analyzerKind.exchange(*asked);
 						{

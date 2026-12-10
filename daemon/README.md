@@ -45,7 +45,10 @@ lists. The microphones are there, silent, while no phone is connected, so that a
 The pairing code is kept in `~/.local/state/netmike/pairing-code`, so it stays the same when the daemon restarts, and a
 printed QR code goes on working. When the connection is lost (Wi-Fi out of reach, or the daemon restarting), the app waits
 1 minute to be connected again. After that, or after Disconnect, its Reconnect button does without scanning. Anyone on the
-local network who has the code can connect a phone. `netmiked --new-code` makes a new one; then restart the daemon.
+local network who has the code can connect a phone, and so speak into these microphones (in a call, say), now or at
+any later time while the daemon runs; they can also pose as the daemon to phones that are not connected
+([API.md, section 11](../docs/API.md#11-security)). Show the QR code only to those who should have it.
+`netmiked --new-code` makes a new code; then restart the daemon, and pair every phone again.
 
 The log has what a person needs: phones found, joining, leaving and muting, PipeWire, and what went wrong, said once
 however often it happens again. `--verbose` adds every step of each connection, statistics every 5 seconds and

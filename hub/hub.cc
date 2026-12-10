@@ -60,6 +60,13 @@ namespace {
 	constexpr std::size_t kMaxHistory = 2400;             // Frames: twice what a phone sends in kHistoryUs
 	constexpr std::int64_t kMaxClockUs = std::int64_t{1} << 60;  // No clock gets this far; larger ones could overflow
 	constexpr std::size_t kMaxAttempts = 16;  // Connections at once to phones that have not authenticated
+	constexpr std::size_t kMaxAttemptsPerHost = 2;  // Of those, to one address: a device advertising many cannot take them all
+	// After an address that never answered as a Net Mike (said nothing, or was not there): the wait doubles from kRetryUs
+	// up to this. An mDNS name pointing anywhere is not tried every few seconds for ever.
+	constexpr std::int64_t kSilentRetryMaxUs = 60'000'000;
+	// Messages from one connection waiting for the worker: more are dropped, so that a phone sending faster than the hub
+	// can work cannot fill its memory. A phone sends about 100 a second; the worker takes them in well under a second.
+	constexpr std::size_t kMaxBacklog = 256;
 	constexpr std::size_t kMaxForeignText = 80;  // Characters logged or shown of what another device sent
 	constexpr std::int64_t kSnapshotIntervalUs = 50'000;
 	constexpr std::int64_t kStatsLogIntervalUs = 5'000'000;
@@ -94,6 +101,25 @@ namespace {
 		q->cv.notify_one();
 	}
 
+	/// One connection's messages on their way to the worker (see kMaxBacklog). Shared with its callbacks.
+	struct Backlog {
+		std::atomic<std::size_t> queued{0}, dropped{0};
+	};
+	/// Posts a message's work, unless kMaxBacklog of this connection's are waiting already: then drops it. Returns
+	/// false if it dropped it.
+	bool postMessage(std::weak_ptr<Queue> const& q, std::shared_ptr<Backlog> const& backlog, std::function<void()> task) {
+		if (backlog->queued.fetch_add(1) >= kMaxBacklog) {
+			backlog->queued.fetch_sub(1);
+			backlog->dropped.fetch_add(1);
+			return false;
+		}
+		post(q, [backlog, task = std::move(task)] {
+			backlog->queued.fetch_sub(1);
+			task();
+		});
+		return true;
+	}
+
 	std::optional<std::string> getString(json const& j, char const* key) {
 		auto it = j.find(key);
 		if (it == j.end() || !it->is_string()) return std::nullopt;
@@ -106,7 +132,7 @@ namespace {
 	}
 	bool isPlausibleTime(std::int64_t us) { return us > -kMaxClockUs && us < kMaxClockUs; }
 	/// What another device sent, for a log line or the status
-	std::string foreign(std::string const& text) { return sanitiseName(text, kMaxForeignText); }
+	std::string foreign(std::string const& text) { return quoteForeign(text, kMaxForeignText); }
 	bool isNonce(std::string const& s) {
 		return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
 	}
@@ -159,6 +185,8 @@ struct Hub::Impl {
 		std::optional<PitchAnalyzer> phoneAnalyzer;
 		bool muted = false;
 		bool stateKnown = false;  ///< The phone has said what it sends ("state")
+		std::shared_ptr<Backlog> backlog = std::make_shared<Backlog>();
+		std::size_t droppedLogged = 0;  ///< backlog->dropped when the log last said so
 		// Audio
 		std::unique_ptr<OpusDecoder, OpusDecoderDeleter> decoder;
 		bool haveAudioSeq = false;
@@ -176,6 +204,7 @@ struct Hub::Impl {
 		bool scanned = false;  ///< Found by the fallback network scan: only an open port until it speaks
 		bool busy = false;     ///< Said so the last time
 		std::string lastFailure;  ///< Why the last attempt failed, until one authenticates: the same again is a detail
+		int silentFailures = 0;   ///< Attempts in a row that it did not answer as a Net Mike (see kSilentRetryMaxUs)
 		std::int64_t nextAttemptUs = 0;
 		std::optional<std::uint64_t> connection;
 	};
@@ -310,7 +339,12 @@ struct Hub::Impl {
 	void attemptPeers(std::int64_t now) {
 		if (!freeSlot()) return;
 		std::size_t attempts = 0;
-		for (auto const& [id, conn]: connections) if (!conn->slot) ++attempts;
+		std::map<std::string, std::size_t> perHost;
+		for (auto const& [id, conn]: connections) {
+			if (conn->slot) continue;
+			++attempts;
+			++perHost[conn->host];
+		}
 		// The longest due first, and so new ones before any that have been tried: a lot of false ones cannot keep a
 		// real one waiting for long
 		std::vector<std::map<std::string, Peer>::iterator> due;
@@ -321,8 +355,11 @@ struct Hub::Impl {
 		std::stable_sort(due.begin(), due.end(), [](auto a, auto b) { return a->second.nextAttemptUs < b->second.nextAttemptUs; });
 		for (auto it: due) {
 			if (attempts >= kMaxAttempts) break;
-			if (sameEndpointElsewhere(it->first, it->second)) continue;
-			if (connect(it->first, it->second, now)) ++attempts;
+			if (sameEndpointElsewhere(it->first, it->second) || perHost[it->second.host] >= kMaxAttemptsPerHost) continue;
+			if (connect(it->first, it->second, now)) {
+				++attempts;
+				++perHost[it->second.host];
+			}
 		}
 	}
 
@@ -469,8 +506,9 @@ struct Hub::Impl {
 		auto [it, inserted] = peers.try_emplace(key);
 		Peer& p = it->second;
 		if (inserted || p.host != info.host || p.port != info.port) {
-			log("Found Net Mike " + (manual ? std::string("(manual) ") : "\"" + foreign(info.name) + "\" ") + "at " + endpoint(info.host, info.port), LogLevel::Info);
+			log("Found Net Mike " + (manual ? std::string("(manual) ") : foreign(info.name) + " ") + "at " + endpoint(info.host, info.port), LogLevel::Info);
 			p.nextAttemptUs = 0;  // What went wrong at another address says nothing about this one
+			p.silentFailures = 0;
 		}
 		p.label = manual ? endpoint(info.host, info.port) : info.name;
 		p.host = info.host;
@@ -482,7 +520,7 @@ struct Hub::Impl {
 	void peerLost(std::string const& name) {
 		auto it = peers.find("mdns:" + name);
 		if (it == peers.end()) return;
-		log("Net Mike \"" + foreign(name) + "\" is no longer advertised", LogLevel::Info);
+		log("Net Mike " + foreign(name) + " is no longer advertised", LogLevel::Info);
 		it->second.present = false;
 		if (!it->second.connection) peers.erase(it);  // A live connection keeps going until it drops
 	}
@@ -519,9 +557,9 @@ struct Hub::Impl {
 		std::weak_ptr<Queue> q = queue;
 		auto id = c.id;
 		c.ws->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) wsOpen(*cur); }); });
-		c.ws->onMessage([this, q, id](rtc::message_variant m) {
+		c.ws->onMessage([this, q, id, backlog = c.backlog](rtc::message_variant m) {
 			if (auto* text = std::get_if<std::string>(&m)) {
-				netmike::post(q, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) signal(cur, s); });
+				postMessage(q, backlog, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) signal(cur, s); });
 			}
 		});
 		c.ws->onError([this, q, id](std::string e) { netmike::post(q, [this, id, e] { if (auto const cur = find(id)) fail(*cur, "signalling error: " + e, kRetryUs); }); });
@@ -554,14 +592,15 @@ struct Hub::Impl {
 		std::string type = getString(j, "t").value_or("");
 		if (type == "error") {
 			c.spoke = true;  // A Net Mike refusing (busy, or another pairing code) is still a Net Mike
-			std::string msg = foreign(getString(j, "message").value_or("unspecified"));
+			std::string const said = getString(j, "message").value_or("unspecified");
+			std::string const msg = sanitiseName(said, kMaxForeignText);
 			std::int64_t retryUs = msg == "authentication failed" ? kAuthRetryUs : kRetryUs;
 			if (auto p = peers.find(c.peerKey); p != peers.end()) {
 				// The first time, it may only not have noticed yet that its connection to this hub has gone
 				if (msg == "busy" && p->second.busy) retryUs = kBusyRetryUs;
 				p->second.busy = msg == "busy";
 			}
-			return fail(c, "phone refused: " + msg, retryUs);
+			return fail(c, "phone refused: " + foreign(said), retryUs);
 		}
 		using Expect = Connection::Expect;
 		if (type == "challenge" && c.expect == Expect::Challenge) {
@@ -600,7 +639,7 @@ struct Hub::Impl {
 				return fail(c, std::string("bad answer: ") + e.what(), kRetryUs);
 			}
 		} else {
-			fail(c, "unexpected signalling message \"" + foreign(type) + "\"", kRetryUs);
+			fail(c, "unexpected signalling message " + foreign(type), kRetryUs);
 		}
 	}
 
@@ -625,22 +664,23 @@ struct Hub::Impl {
 		c.pitch = c.pc->createDataChannel(kPitchLabel, pitchInit);
 
 		c.control->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->controlOpen = true; maybeConnected(*cur); } }); });
-		c.control->onMessage([this, q, id](rtc::message_variant m) {
+		auto const backlog = c.backlog;
+		c.control->onMessage([this, q, id, backlog](rtc::message_variant m) {
 			if (auto* text = std::get_if<std::string>(&m))
-				netmike::post(q, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) control(*cur, s); });
+				postMessage(q, backlog, [this, id, s = std::move(*text)] { if (auto const cur = find(id)) control(*cur, s); });
 		});
 		c.control->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "control channel closed", kRetryUs); }); });
 		c.pitch->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->pitchOpen = true; maybeConnected(*cur); } }); });
-		c.pitch->onMessage([this, q, id](rtc::message_variant m) {
+		c.pitch->onMessage([this, q, id, backlog](rtc::message_variant m) {
 			if (auto* bin = std::get_if<rtc::binary>(&m))
-				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) pitch(*cur, b, at); });
+				postMessage(q, backlog, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) pitch(*cur, b, at); });
 		});
 		c.pitch->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "pitch channel closed", kRetryUs); }); });
 		c.audio = c.pc->createDataChannel(kAudioLabel, pitchInit);  // Unordered, no retransmits, like pitch
 		c.audio->onOpen([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) { cur->audioOpen = true; maybeConnected(*cur); } }); });
-		c.audio->onMessage([this, q, id](rtc::message_variant m) {
+		c.audio->onMessage([this, q, id, backlog](rtc::message_variant m) {
 			if (auto* bin = std::get_if<rtc::binary>(&m))
-				netmike::post(q, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) audio(*cur, b, at); });
+				postMessage(q, backlog, [this, id, b = std::move(*bin), at = nowUs()] { if (auto const cur = find(id)) audio(*cur, b, at); });
 		});
 		c.audio->onClosed([this, q, id] { netmike::post(q, [this, id] { if (auto const cur = find(id)) fail(*cur, "audio channel closed", kRetryUs); }); });
 		// Creating the channels starts negotiation; the offer is sent once candidate gathering completes.
@@ -699,7 +739,7 @@ struct Hub::Impl {
 				if (opt.onPlayer) opt.onPlayer(*c.slot, c.playerName, true);
 			}
 			log(title(c) + ": hello from \"" + name + "\", colour " + c.colour
-			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for \"" + foreign(wanted) + "\")" : "") + ", analyzer " + foreign(getString(j, "analyzer").value_or("?")));
+			  + (parseColour(wanted) != parseColour(c.colour) ? " (asked for " + foreign(wanted) + ")" : "") + ", analyzer " + foreign(getString(j, "analyzer").value_or("?")));
 			c.phoneAnalyzer = parsePitchAnalyzer(getString(j, "analyzer").value_or("")).value_or(PitchAnalyzer::Performous);
 			// Which analyses it can run: older phones do not say, and run Performous' only
 			bool canRun = opt.analyzer == PitchAnalyzer::Performous;
@@ -765,6 +805,7 @@ struct Hub::Impl {
 		if (slot >= kMaxSlots || slots[slot].mode == mode) return;
 		slots[slot].mode = mode;
 		log("Slot " + std::to_string(slot + 1) + ": asking for " + toString(mode));
+		if (mode != SendMode::Audio && slots[slot].conn) flushAudio(*slots[slot].conn);  // Not even what is queued
 		if (slots[slot].conn && slots[slot].conn->state == SlotState::Connected) sendMode(*slots[slot].conn);
 	}
 
@@ -789,7 +830,9 @@ struct Hub::Impl {
 			if (++c.badPackets > kMaxBadPackets) fail(c, "too many malformed audio packets", kRetryUs);
 			return;
 		}
-		if (!c.sendingAudio()) return;  // Stragglers from before a switch or mute
+		// Stragglers from before a switch or mute; and voice the game has not asked for (while singing, say), whatever the
+		// phone says it sends
+		if (!c.sendingAudio() || slots[*c.slot].mode != SendMode::Audio) return;
 		if (!c.decoder) {
 			int err = OPUS_OK;
 			c.decoder.reset(opus_decoder_create(kAudioRate, 1, &err));
@@ -929,6 +972,13 @@ struct Hub::Impl {
 		if (c.ageMs) oss << ", frame age " << *c.ageMs << " ms";
 		if (c.audioPackets) oss << "; audio packets " << c.audioPackets << ", lost " << c.audioLost << ", ran dry " << audioUnderruns(*c.slot);
 		if (c.audioDb && c.sendingAudio()) oss << ", level " << *c.audioDb << " dB";
+		std::size_t const dropped = c.backlog->dropped.load();
+		if (dropped) oss << "; dropped " << dropped << " (sent faster than the hub could take)";
+		if (dropped > c.droppedLogged) {
+			log(title(c) + ": the phone sends faster than the hub can take; " + std::to_string(dropped - c.droppedLogged)
+			  + " messages dropped", c.droppedLogged ? LogLevel::Detail : LogLevel::Problem);
+			c.droppedLogged = dropped;
+		}
 		log(oss.str());
 	}
 
@@ -948,7 +998,7 @@ struct Hub::Impl {
 		bool const connected = c.state == SlotState::Connected;
 		auto p = peers.find(c.peerKey);
 		// A phone that keeps failing the same way is tried again every few seconds: say so once
-		LogLevel level = connected || retryUs == 0 || reason == "phone refused: busy" ? LogLevel::Info : LogLevel::Problem;
+		LogLevel level = connected || retryUs == 0 || reason == "phone refused: " + foreign("busy") ? LogLevel::Info : LogLevel::Problem;
 		if (p != peers.end() && !connected) {
 			if (p->second.lastFailure == reason) level = LogLevel::Detail;
 			p->second.lastFailure = reason;
@@ -967,6 +1017,13 @@ struct Hub::Impl {
 		}
 		if (p != peers.end()) {
 			p->second.connection.reset();
+			// Nothing that answers as a Net Mike there: wait longer each time. Not for an address the user gave.
+			if (c.spoke || retryUs == 0 || p->second.manual) {
+				p->second.silentFailures = 0;
+			} else if (!p->second.scanned) {
+				retryUs = std::min(kRetryUs << std::min(p->second.silentFailures, 5), kSilentRetryMaxUs);
+				++p->second.silentFailures;
+			}
 			p->second.nextAttemptUs = nowUs() + retryUs;
 			// A scanned address whose open port did not answer as a Net Mike: something else listens there
 			bool const notNetMike = p->second.scanned && !c.spoke && retryUs > 0;

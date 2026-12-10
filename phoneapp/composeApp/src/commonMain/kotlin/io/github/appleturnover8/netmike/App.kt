@@ -64,8 +64,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
@@ -468,7 +472,19 @@ private fun LogScreen(lines: List<String>, onBack: () -> Unit) {
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 8.dp)) {
             if (lines.isEmpty()) Text("Nothing yet: the log starts when you connect.", fontStyle = FontStyle.Italic)
-            for (line in lines) Text(line, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            val theirs = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
+            for (line in lines) Text(markTheirWords(line, theirs), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
     }
+}
+
+/** Text in [ and ] is what the other side sent (the native code puts it so: quoteForeign), shown in [style]. */
+private fun markTheirWords(line: String, style: SpanStyle): AnnotatedString = buildAnnotatedString {
+    var at = 0
+    for (match in Regex("""\[[^\[\]]*\]""").findAll(line)) {
+        append(line.substring(at, match.range.first))
+        withStyle(style) { append(match.value) }
+        at = match.range.last + 1
+    }
+    append(line.substring(at))
 }

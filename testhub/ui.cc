@@ -31,7 +31,7 @@ namespace {
 	constexpr int kBoxHeight = 9;              // Border, two info lines, five graph rows, border
 	constexpr int kGraphRows = kBoxHeight - 4;
 	constexpr std::int64_t kColumnUs = 30'000;  // Time covered by one graph column
-	constexpr int kPairMenu = 1, kPairMenuHot = 2, kPairDim = 3, kPairPitch = 4, kPairAudio = 5, kPairMuted = 6, kPairColourBase = 10;
+	constexpr int kPairMenu = 1, kPairMenuHot = 2, kPairDim = 3, kPairPitch = 4, kPairAudio = 5, kPairMuted = 6, kPairTheirs = 7, kPairColourBase = 10;
 
 	struct Menu {
 		char const* title;
@@ -73,6 +73,29 @@ namespace {
 		}
 		mvaddnstr(y, x, s.c_str(), static_cast<int>(end));
 	}
+
+	/// As put(), with text in [ and ] in another colour: the hub puts what a phone (or something posing as one) sent
+	/// so (quoteForeign), and it must not be taken for the hub's own words
+	void putMarked(int y, int x, std::string const& s, int maxCols) {
+		put(y, x, s, maxCols);
+		if (!has_colors() || maxCols <= 0 || y < 0 || y >= LINES || x >= COLS) return;
+		int col = 0;
+		std::size_t open = std::string::npos;
+		for (std::size_t i = 0; i < s.size(); ++i) {
+			if ((static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;  // A code point's later bytes
+			if (s[i] == '[') open = i;
+			if (s[i] == ']' && open != std::string::npos) {
+				// Over what put() drew, in the other colour; as far as it reached
+				int const startCol = col - static_cast<int>(std::count_if(s.begin() + static_cast<long>(open), s.begin() + static_cast<long>(i),
+				  [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+				attron(COLOR_PAIR(kPairTheirs));
+				put(y, x + startCol, s.substr(open, i + 1 - open), maxCols - startCol);
+				attroff(COLOR_PAIR(kPairTheirs));
+				open = std::string::npos;
+			}
+			++col;
+		}
+	}
 	int textCols(std::string const& s) {
 		return static_cast<int>(std::count_if(s.begin(), s.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
 	}
@@ -113,6 +136,7 @@ namespace {
 		init_pair(kPairPitch, COLOR_BLACK, COLOR_GREEN);
 		init_pair(kPairAudio, COLOR_WHITE, COLOR_RED);
 		init_pair(kPairMuted, COLOR_BLACK, COLOR_YELLOW);
+		init_pair(kPairTheirs, COLOR_YELLOW, -1);
 	}
 
 	/// The terminal colour nearest to 0xRRGGBB: from xterm's 256 (its colour cube and grey ramp), or from the 8 basic
@@ -264,7 +288,7 @@ namespace {
 		}
 		put(y + 1, 2, "Status: ", inner);
 		attron(A_BOLD);
-		put(y + 1, 10, slot.status, inner - 8 - textCols(right) - 2);
+		putMarked(y + 1, 10, slot.status, inner - 8 - textCols(right) - 2);
 		attroff(A_BOLD);
 		if (!right.empty() && textCols(right) < inner - 20) put(y + 1, 2 + inner - textCols(right), right, textCols(right));
 

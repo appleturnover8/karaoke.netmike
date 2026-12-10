@@ -464,7 +464,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 |---|---|
 | `index` | 0-based slot |
 | `state` | `Waiting` (no phone), `Connecting` (opening the WebSocket), `Authenticating`, `Negotiating` (WebRTC), `Connected`. While `Connecting` or `Authenticating` the slot is still free: it only shows an attempt, and the phone may get another slot. |
-| `status` | One line for people, such as `"Waiting for a Net Mike (last: phone refused: busy)"` |
+| `status` | One line for people, such as `"Waiting for a Net Mike (last: phone refused: [busy])"`. Text in `[` and `]` is what the phone (or something posing as one) sent, not the hub's words: show it so that nobody takes it for the game's, in another colour say. The hub makes sure no other `[` or `]` is in it. |
 | `address` | The phone's `host:port` |
 | `playerName`, `colour` | As the phone said hello; colour as given (`#rrggbb`) |
 | `rttMs` | Round trip of the control channel (best of the last 20) |
@@ -1095,7 +1095,7 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
 |---|---|
 | The hub never finds the phone | Not on the same network or VLAN; a guest Wi-Fi with client isolation; mDNS blocked. Try `--peer <address>:47300` with an address the app shows. On Linux, is `avahi-daemon` running? |
 | "phone failed authentication (different pairing code?)" | The phone has another code: scan again |
-| "phone refused: busy" | The phone is connected to another hub |
+| "phone refused: [busy]" | The phone is connected to another hub |
 | Connected, but no pitch | The app went to the background (Android silences it); the phone is muted or in audio mode (`SlotView::sending`) |
 | "Refusing ...: not a local network address" | The phone's address is not private or link-local, for example on a network that uses public addresses internally |
 | Pitch arrives late or in bursts | Wi-Fi power saving, which can hold packets back for 100 ms or more; compare `ageMs` and `rttMs`. The app holds a low-latency Wi-Fi lock while it runs. |
@@ -1120,10 +1120,28 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
 - **The phone's user controls the microphone.** It is on only while a hub is connected; Mute is always available,
   and only the phone's user can use it. The app always shows what it is sending.
 - **Untrusted input.** Names, and other text that is logged or shown, are sanitised, colours parsed strictly, packets checked for size and range, and
-  signalling messages limited to 64 KiB.
+  signalling messages limited to 64 KiB. Text another device sent, other than a player's name, is shown in `[` and `]`
+  (`quoteForeign`), so that it cannot pass for the game's or the app's own words; testhub and the app show it in
+  another colour.
+- **Only what the game asked for.** Voice from a phone is played only while its slot is in audio mode, whatever the
+  phone says it sends.
+- **Fair to real phones.** The hub tries at most 16 phones at once that have not authenticated, and at most 2 of them
+  at one address, so one device advertising many fake phones cannot keep the real ones waiting. An address that never
+  answers as a Net Mike is tried less and less often, down to once a minute.
+- **Bounded work.** At most 256 messages from one connection wait for the hub's thread; more are dropped (and logged),
+  so a phone that sends too fast cannot fill the game's memory.
 
-The pairing code is the only secret. Anyone who sees it (on the screen, or a photo of it) can connect a phone while
-there is a free slot, until the game makes a new code.
+The pairing code is the only secret, and it proves **both** sides: a phone knows a hub by the code alone. So anyone
+on the local network who has seen it (on the screen, or in a photo of it) can, until the game makes a new code:
+
+- connect a phone while there is a free slot, and sing or talk into the game; and
+- **pose as the hub** to phones on the network: a phone that is listening (its app started, and not connected to the
+  real hub) takes the first hub that knows the code. That hub can ask for the phone's voice, and gets it. The phone shows
+  that it is sending its voice (the red "Sending Voice"), and its user can mute it or disconnect.
+
+This is accepted: Net Mike is for a room of people singing together, who see the screen anyway. Where that is not
+enough, show the QR code only while phones are being paired, and make a new code (every phone then scans again)
+when people who should not have it have seen it.
 
 ---
 

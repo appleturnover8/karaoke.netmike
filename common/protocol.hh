@@ -174,5 +174,9 @@ bool decodeAudioPacket(std::byte const* data, std::size_t size, std::uint32_t& s
 
 /// Valid UTF-8 only, no control characters, at most maxChars code points. Empty input -> "".
 std::string sanitiseName(std::string_view name, std::size_t maxChars = 24);
+/// Text the other side sent (not a name), for a log line or a status: sanitised, and in [ and ], so that nobody takes it
+/// for our own words. Brackets in it become ( and ), so the ] that ends it is always ours. A user interface can show
+/// what is between them differently.
+std::string quoteForeign(std::string_view text, std::size_t maxChars = 80);
 
 }  // namespace netmike
