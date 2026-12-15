@@ -2,6 +2,9 @@
 
 **Phones as karaoke microphones, over the local network.**
 
+**[Download](https://github.com/appleturnover8/karaoke.netmike/releases/latest)** the phone app (Android) and the Linux
+programs, `netmiked` and `testhub` · [all releases, with their SHA-256](releases/README.md)
+
 <img src="docs/images/phone-app.png" alt="The Net Mike app on a phone: connected and sending pitch data, with the player's name and colour, and the note being sung (B2, 124.4 Hz) drawn as a pitch trace" width="300" align="right">
 
 Net Mike turns a phone or tablet into a microphone for a karaoke game. Each singer opens the app, scans the QR code
