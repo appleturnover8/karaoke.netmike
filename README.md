@@ -62,7 +62,11 @@ The full protocol, the C++ and C APIs and a step-by-step integration guide are i
 
 ## Try it
 
-Build the test hub, the examples and the libraries (Linux; the packages needed are listed in [docs/API.md](docs/API.md#3-building-the-hub-library)):
+**Ready to run:** [Releases](https://github.com/appleturnover8/karaoke.netmike/releases) has the phone app (APK), and
+`testhub` and `netmiked` as AppImages for x86-64 Linux. [releases/](releases/README.md) keeps each release's page, with
+the files' SHA-256 and how to check a download.
+
+Or build them. Build the test hub, the examples and the libraries (Linux; the packages needed are listed in [docs/API.md](docs/API.md#3-building-the-hub-library)):
 
     cmake -S . -B build
     cmake --build build -j --config Release
@@ -182,7 +186,8 @@ The details are at the top of [`hub/network_scan.hh`](hub/network_scan.hh) and i
 
 `VERSION` holds Net Mike's version, and the version code Android needs for it; the libraries, `testhub` and the app
 all read it. The wire protocol has its own version number (1), which changes only when the protocol does.
-[docs/RELEASING.md](docs/RELEASING.md) says how to release the app.
+[docs/RELEASING.md](docs/RELEASING.md) says how to make a release: `./publish.sh` builds it, for a GitHub
+release.
 
 ## Licence
 

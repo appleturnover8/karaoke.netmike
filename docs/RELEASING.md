@@ -1,8 +1,11 @@
-# Releasing the Android app
+# Releasing Net Mike
 
-How to make a release of the app that [F-Droid](https://f-droid.org) can publish. F-Droid builds each release from
-source, checks that its build is identical to the APK released on GitHub, and then publishes that APK, signed with our
-key. So the same APK comes from both places, and an update from one installs over the other.
+How to make a release: the phone app, `testhub` and `netmiked` as AppImages, and `libnetmike`, as a
+[GitHub release](https://github.com/appleturnover8/karaoke.netmike/releases), with a page that gives the files' SHA-256,
+kept in [`releases/`](../releases/README.md). The app's release is also one that
+[F-Droid](https://f-droid.org) can publish. F-Droid builds each release from source, checks that its build is identical
+to the APK released here, and then publishes that APK, signed with our key. So the same APK comes from both places, and
+an update from one installs over the other.
 
 The app's ID is `io.github.appleturnover8.netmike`. Neither it nor the signing key can change once the app is
 published: Android would see a different app.
@@ -49,16 +52,41 @@ To update a library, change both its submodule and its archive and hash in `NetM
    x * 10000 + y * 100 + z. The build stops if they do not agree.
 2. Say what is new in `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`, in at most 500 characters.
 3. Commit, and tag the commit `v<x.y.z>`.
-4. Build from a clean checkout of the tag, with its submodules:
+4. With the tag checked out, and nothing changed or added, run [`publish.sh`](../publish.sh):
 
        git submodule update --init --recursive
-       cd phoneapp
-       ./gradlew clean
-       ./gradlew :androidApp:assembleRelease
+       ./publish.sh
 
-5. Make a GitHub release of the tag, with the APK attached as `netmike-<x.y.z>.apk`.
+   It checks first that everything it needs is there (tools, libraries, the Android SDK and NDK, the release key,
+   a clean checkout of the tag), and lists what is missing without building anything. Then it builds everything
+   from scratch, makes the AppImages (with tools it downloads once, into `~/.cache/netmike-publish`, and checks
+   against their SHA-256), signs the app, and checks that the app is signed with the release key. The files, with
+   `SHA256SUMS` and the release's page (`README.md`), go to `build/publish/release-v<x.y.z>/`. The page and
+   `SHA256SUMS` also go to `releases/v<x.y.z>/`, and [`releases/README.md`](../releases/README.md) is brought up to
+   date.
 
-F-Droid finds the new tag by itself.
+   `./publish.sh --draft` tries all that on any checkout, into `build/publish/draft-v<x.y.z>/`, and changes nothing
+   in `releases/`.
+5. Commit the page, after the tag, and push both:
+
+       git add releases/
+       git commit -m "Release <x.y.z>"
+       git push && git push origin v<x.y.z>
+
+6. Make the GitHub release, as a draft, with the files: `publish.sh` prints the whole command, which is
+
+       gh release create v<x.y.z> --draft --verify-tag --title "Net Mike <x.y.z>" \
+           --notes-file releases/v<x.y.z>/README.md build/publish/release-v<x.y.z>/<each file>
+
+   ([`gh`](https://cli.github.com) is GitHub's command line; `gh auth login` once.) Or on the website: Releases,
+   Draft a new release, the tag, the page as the text, and the files.
+7. Look at the draft on GitHub, and publish it.
+
+`publish.sh` changes nothing in git or on GitHub; these last commands are left to you. F-Droid finds the new tag by
+itself, and takes the APK from the GitHub release.
+
+The AppImages need the glibc of the machine that built them, or newer: the release page says which. Build on the
+oldest distribution they should run on.
 
 The app's description, icon and screenshots on F-Droid are in
 [`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US). F-Droid only looks there.
