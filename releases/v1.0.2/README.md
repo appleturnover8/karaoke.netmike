@@ -14,7 +14,7 @@ From the GitHub release [v1.0.2](https://github.com/appleturnover8/karaoke.netmi
 | [netmiked-1.0.2-x86_64.AppImage](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/netmiked-1.0.2-x86_64.AppImage) | `netmiked`, the Net Mike Daemon: phones as microphones for every application, through PipeWire | 8.1MiB |
 | [testhub-1.0.2-x86_64.AppImage](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/testhub-1.0.2-x86_64.AppImage) | `testhub`: try phones without a game, with a live monitor of their pitch | 9.1MiB |
 | [libnetmike-1.0.2-linux-x86_64.tar.gz](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/libnetmike-1.0.2-linux-x86_64.tar.gz) | `libnetmike`: the hub as a shared library with a C API, for games ([docs/API.md](https://github.com/appleturnover8/karaoke.netmike/blob/v1.0.2/docs/API.md)) | 1.3MiB |
-| [netmiked.service](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/netmiked.service) | A systemd user service for the `netmiked` AppImage | 444B |
+| [netmiked.service](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/netmiked.service) | A systemd user service for `netmiked`, unpacked from the AppImage (see Installing) | 444B |
 | [SHA256SUMS](https://github.com/appleturnover8/karaoke.netmike/releases/download/v1.0.2/SHA256SUMS) | The SHA-256 of each file, below | 463B |
 
 ## SHA-256
@@ -68,14 +68,21 @@ Make one executable and run it:
 
 An AppImage needs FUSE 2 (Debian, Ubuntu: `libfuse2`); without it, run it with `--appimage-extract-and-run`.
 
-`netmiked` needs PipeWire as the sound server ([daemon/README.md](https://github.com/appleturnover8/karaoke.netmike/blob/v1.0.2/daemon/README.md)). To run it as a
-service at every login:
+`netmiked` needs PipeWire as the sound server ([daemon/README.md](https://github.com/appleturnover8/karaoke.netmike/blob/v1.0.2/daemon/README.md)). To try it, run
+the AppImage. To run it as a service, at every login, unpack it once: the service then runs without FUSE, which
+its security settings would not allow, and in a third of the memory:
 
-    install -D -m 755 netmiked-1.0.2-x86_64.AppImage ~/.local/bin/netmiked
+    chmod +x netmiked-1.0.2-x86_64.AppImage
+    ./netmiked-1.0.2-x86_64.AppImage --appimage-extract     # unpacks into squashfs-root/
+    rm -rf ~/.local/lib/netmiked && mkdir -p ~/.local/lib ~/.local/bin
+    mv squashfs-root ~/.local/lib/netmiked
+    ln -sf ~/.local/lib/netmiked/AppRun ~/.local/bin/netmiked
     install -D -m 644 netmiked.service ~/.config/systemd/user/netmiked.service
     systemctl --user daemon-reload
     systemctl --user enable --now netmiked
     ~/.local/bin/netmiked --pair      # the pairing QR code
+
+To update it, do the same with the new AppImage, then `systemctl --user restart netmiked`.
 
 **libnetmike** links OpenSSL 3, Opus and Avahi from the system (Debian, Ubuntu: `libssl3 libopus0
 libavahi-client3`). `include/netmike.h` is its header. Unpacked anywhere, pkg-config finds it with
