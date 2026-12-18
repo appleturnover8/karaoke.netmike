@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 appleturnover8
 #
-# publish.sh: makes a release of Net Mike, from a clean checkout of the tag v<version>, for a GitHub release:
+# publish.sh: builds a release of Net Mike from a clean checkout of the tag v<version>, and publishes it on GitHub:
 #
 #   - everything built from scratch: the libraries, testhub, netmiked and the examples (Release)
 #   - testhub and netmiked as AppImages, for x86-64 Linux
@@ -10,14 +10,17 @@
 #   - the phone app, built and signed with the release key (see docs/RELEASING.md)
 #   - SHA256SUMS, and a page (README.md) with every file's SHA-256 and how to check a download
 #
-# The files go to build/publish/release-v<version>/, to be uploaded to the GitHub release. The page and SHA256SUMS
-# also go to releases/v<version>/, to be committed, and releases/README.md, the list of all releases, is brought up to
-# date. Everything it needs is checked first, so that it stops at the start, not halfway. It changes nothing in git
-# or on GitHub: it prints the commands that are left.
+# The files are made in dist/release-v<version>/. The page and SHA256SUMS go to releases/v<version>/, and
+# releases/README.md, the list of all releases, is brought up to date. Then it publishes: it commits releases/, pushes
+# the branch and the tag to GitHub, uploads the files to a draft GitHub release, downloads them again to check them
+# against SHA256SUMS, and only then makes the release public.
 #
-#   ./publish.sh            a release
-#   ./publish.sh --draft    a trial: any working tree, no tag needed, into build/publish/draft-v<version>/ only
-#   ./publish.sh --force    replace releases/v<version>/ if it is there already
+# Everything it needs, GitHub included, is checked first, so that it stops at the start, not halfway.
+#
+#   ./publish.sh                 build, and publish
+#   ./publish.sh --trial         only build, from any working tree, into dist/trial-v<version>/
+#   ./publish.sh --publish-only  publish what was built already, carrying on from where publishing stopped
+#   ./publish.sh --force         replace releases/v<version>/ if it is there already
 
 set -euo pipefail
 
@@ -33,13 +36,14 @@ APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb38
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
-DRAFT=0
+MODE=release  # or trial, or publish-only
 FORCE=0
 for arg in "$@"; do
 	case "$arg" in
-		--draft) DRAFT=1 ;;
+		--trial) MODE=trial ;;
+		--publish-only) MODE=publish-only ;;
 		--force) FORCE=1 ;;
-		-h|--help) sed -n '5,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '5,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "publish.sh: unknown option $arg (--help lists them)" >&2; exit 2 ;;
 	esac
 done
@@ -49,11 +53,31 @@ VERSION_CODE=$(sed -n 2p VERSION | awk '{print $2}')
 TAG="v$VERSION"
 WORK="$ROOT/build/publish"
 TOOLS="${XDG_CACHE_HOME:-$HOME/.cache}/netmike-publish"
-PAGE="releases/$TAG"  # The page and SHA256SUMS, in the repository (not for a draft)
-if [ "$DRAFT" = 1 ]; then OUT="$WORK/draft-$TAG"; else OUT="$WORK/release-$TAG"; fi
+PAGE="releases/$TAG"  # The page and SHA256SUMS, in the repository (not for a trial)
+# The files made: not in build/, which the phone app's clean deletes (phoneapp/build.gradle.kts)
+if [ "$MODE" = trial ]; then OUT="$ROOT/dist/trial-$TAG"; else OUT="$ROOT/dist/release-$TAG"; fi
+GH_REPO=appleturnover8/karaoke.netmike
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf '\npublish.sh: %s\n' "$*" >&2; exit 1; }
+# Once publishing has begun, a failure says how to carry on
+PUBLISHING=0
+trap 'status=$?; if [ "$status" != 0 ] && [ "$PUBLISHING" = 1 ]; then
+	printf "\nPublishing stopped. Once the cause is fixed, ./publish.sh --publish-only carries on from where it stopped.\n" >&2
+fi' EXIT
+
+# The GitHub release of the tag: none, draft, public, or what went wrong asking
+release_state() {
+	local out
+	if out=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft \
+		--jq 'if .isDraft then "draft" else "public" end' 2>&1); then
+		echo "$out"
+	elif grep -qi 'not found' <<<"$out"; then
+		echo none
+	else
+		echo "${out%%$'\n'*}"
+	fi
+}
 
 # =====================================================================================================================
 # 1. Checks: everything is looked at, and every problem listed, before anything is built
@@ -72,109 +96,224 @@ need_pc() {  # pkg-config module (with a version, if any), what to install
 }
 version_at_least() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
-[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || problem "this makes x86-64 Linux AppImages: run it on x86-64 Linux"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || problem "VERSION's first line is not x.y.z: '$VERSION'"
+git rev-parse --git-dir >/dev/null 2>&1 || die "$ROOT is not a git checkout"
 
-for c in git curl sha256sum numfmt stat objdump tar gzip awk sed sort install; do need_cmd "$c" "coreutils, curl, binutils, tar"; done
-need_cmd cmake "cmake"
-need_cmd ninja "ninja-build"
-need_cmd c++ "build-essential"
-need_cmd pkg-config "pkg-config"
-need_cmd java "openjdk-17-jdk or newer"
-need_cmd keytool "openjdk-17-jdk or newer"
+# ---- For building ----
+if [ "$MODE" != publish-only ]; then
+	[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || problem "this makes x86-64 Linux AppImages: run it on x86-64 Linux"
 
-need_pc "libpipewire-0.3 >= 0.3.50" "libpipewire-0.3-dev"
-need_pc "openssl >= 3" "libssl-dev"
-need_pc "avahi-client" "libavahi-client-dev"
-need_pc "portaudio-2.0" "portaudio19-dev"
-need_pc "ncursesw" "libncurses-dev"
+	for c in git curl sha256sum numfmt stat objdump tar gzip awk sed sort install; do need_cmd "$c" "coreutils, curl, binutils, tar"; done
+	need_cmd cmake "cmake"
+	need_cmd ninja "ninja-build"
+	need_cmd c++ "build-essential"
+	need_cmd pkg-config "pkg-config"
+	need_cmd java "openjdk-17-jdk or newer"
+	need_cmd keytool "openjdk-17-jdk or newer"
 
-# CMake: the phone app's build asks for one exact version (androidApp/build.gradle.kts), found on PATH
-GRADLE_CMAKE=$(sed -n 's/^ *version = "\([0-9.]*\)".*/\1/p' phoneapp/androidApp/build.gradle.kts | head -1)
-if command -v cmake >/dev/null 2>&1; then
-	HAVE_CMAKE=$(cmake --version | sed -n '1s/^cmake version \([0-9.]*\).*/\1/p')
-	version_at_least "$HAVE_CMAKE" 3.28 || problem "CMake $HAVE_CMAKE is too old: 3.28 or newer is needed"
-	[ -z "$GRADLE_CMAKE" ] || [ "$HAVE_CMAKE" = "$GRADLE_CMAKE" ] \
-		|| problem "the phone app's build wants CMake $GRADLE_CMAKE (androidApp/build.gradle.kts), and PATH has $HAVE_CMAKE"
-fi
-if command -v java >/dev/null 2>&1; then
-	JAVA_MAJOR=$(java -version 2>&1 | sed -n '1s/.*version "\([0-9]*\).*/\1/p')
-	[ "${JAVA_MAJOR:-0}" -ge 17 ] 2>/dev/null || problem "Java ${JAVA_MAJOR:-?} is too old: the phone app needs 17 or newer"
-fi
+	need_pc "libpipewire-0.3 >= 0.3.50" "libpipewire-0.3-dev"
+	need_pc "openssl >= 3" "libssl-dev"
+	need_pc "avahi-client" "libavahi-client-dev"
+	need_pc "portaudio-2.0" "portaudio19-dev"
+	need_pc "ncursesw" "libncurses-dev"
 
-# Android SDK, its NDK and apksigner
-SDK=$(sed -n 's/^sdk\.dir=//p' phoneapp/local.properties 2>/dev/null || true)
-SDK=${SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}}
-NDK_VERSION=$(sed -n 's/^ *ndkVersion = "\([0-9.]*\)".*/\1/p' phoneapp/androidApp/build.gradle.kts | head -1)
-APKSIGNER=""
-if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
-	problem "no Android SDK: set sdk.dir in phoneapp/local.properties, or ANDROID_HOME (see phoneapp/README.md)"
-else
-	[ -z "$NDK_VERSION" ] || [ -d "$SDK/ndk/$NDK_VERSION" ] \
-		|| problem "the Android NDK $NDK_VERSION is missing: $SDK/cmdline-tools/latest/bin/sdkmanager \"ndk;$NDK_VERSION\""
-	for d in $(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V -r); do
-		if [ -x "$d/apksigner" ]; then APKSIGNER="$d/apksigner"; break; fi
-	done
-	[ -n "$APKSIGNER" ] || problem "apksigner is missing: install the Android SDK's build-tools"
-fi
+	# CMake: the phone app's build asks for one exact version (androidApp/build.gradle.kts), found on PATH
+	GRADLE_CMAKE=$(sed -n 's/^ *version = "\([0-9.]*\)".*/\1/p' phoneapp/androidApp/build.gradle.kts | head -1)
+	if command -v cmake >/dev/null 2>&1; then
+		HAVE_CMAKE=$(cmake --version | sed -n '1s/^cmake version \([0-9.]*\).*/\1/p')
+		version_at_least "$HAVE_CMAKE" 3.28 || problem "CMake $HAVE_CMAKE is too old: 3.28 or newer is needed"
+		[ -z "$GRADLE_CMAKE" ] || [ "$HAVE_CMAKE" = "$GRADLE_CMAKE" ] \
+			|| problem "the phone app's build wants CMake $GRADLE_CMAKE (androidApp/build.gradle.kts), and PATH has $HAVE_CMAKE"
+	fi
+	if command -v java >/dev/null 2>&1; then
+		JAVA_MAJOR=$(java -version 2>&1 | sed -n '1s/.*version "\([0-9]*\).*/\1/p')
+		[ "${JAVA_MAJOR:-0}" -ge 17 ] 2>/dev/null || problem "Java ${JAVA_MAJOR:-?} is too old: the phone app needs 17 or newer"
+	fi
 
-# The release key (docs/RELEASING.md): there, and its password right
-KEY_SHA256=""
-prop() { sed -n "s/^$1=//p" phoneapp/keystore.properties | head -1; }
-if [ ! -f phoneapp/keystore.properties ]; then
-	problem "phoneapp/keystore.properties is missing: without the release key the app would be signed with the debug key (docs/RELEASING.md)"
-elif command -v keytool >/dev/null 2>&1; then
-	STORE=$(prop storeFile)
-	case "$STORE" in /*) ;; *) STORE="$ROOT/phoneapp/$STORE" ;; esac
-	if [ ! -f "$STORE" ]; then
-		problem "the release key $STORE (storeFile in phoneapp/keystore.properties) is not there"
+	# Android SDK, its NDK and apksigner
+	SDK=$(sed -n 's/^sdk\.dir=//p' phoneapp/local.properties 2>/dev/null || true)
+	SDK=${SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}}
+	NDK_VERSION=$(sed -n 's/^ *ndkVersion = "\([0-9.]*\)".*/\1/p' phoneapp/androidApp/build.gradle.kts | head -1)
+	APKSIGNER=""
+	if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+		problem "no Android SDK: set sdk.dir in phoneapp/local.properties, or ANDROID_HOME (see phoneapp/README.md)"
 	else
-		# Passed in the environment, not on the command line, where other users could see it
-		KEY_SHA256=$(NETMIKE_STOREPASS="$(prop storePassword)" keytool -list -v -keystore "$STORE" \
-			-storepass:env NETMIKE_STOREPASS -alias "$(prop keyAlias)" 2>/dev/null \
-			| sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f' || true)
-		[ -n "$KEY_SHA256" ] || problem "cannot open the release key $STORE with the password and alias in phoneapp/keystore.properties"
+		[ -z "$NDK_VERSION" ] || [ -d "$SDK/ndk/$NDK_VERSION" ] \
+			|| problem "the Android NDK $NDK_VERSION is missing: $SDK/cmdline-tools/latest/bin/sdkmanager \"ndk;$NDK_VERSION\""
+		for d in $(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V -r); do
+			if [ -x "$d/apksigner" ]; then APKSIGNER="$d/apksigner"; break; fi
+		done
+		[ -n "$APKSIGNER" ] || problem "apksigner is missing: install the Android SDK's build-tools"
 	fi
-fi
 
-# The source: a clean checkout of the tag, with its submodules (F-Droid builds the same, and compares)
-if git rev-parse --git-dir >/dev/null 2>&1; then
-	if [ "$DRAFT" = 0 ]; then
-		[ -z "$(git status --porcelain)" ] || problem "the working tree has changes or new files: a release is built from a clean checkout (or use --draft)"
-		[ "$(git describe --exact-match --tags HEAD 2>/dev/null || true)" = "$TAG" ] \
-			|| problem "HEAD is not tagged $TAG: commit, tag it (git tag $TAG), and run this again (or use --draft)"
+	# The release key (docs/RELEASING.md): there, and its password right
+	KEY_SHA256=""
+	prop() { sed -n "s/^$1=//p" phoneapp/keystore.properties | head -1; }
+	if [ ! -f phoneapp/keystore.properties ]; then
+		problem "phoneapp/keystore.properties is missing: without the release key the app would be signed with the debug key (docs/RELEASING.md)"
+	elif command -v keytool >/dev/null 2>&1; then
+		STORE=$(prop storeFile)
+		case "$STORE" in /*) ;; *) STORE="$ROOT/phoneapp/$STORE" ;; esac
+		if [ ! -f "$STORE" ]; then
+			problem "the release key $STORE (storeFile in phoneapp/keystore.properties) is not there"
+		else
+			# Passed in the environment, not on the command line, where other users could see it
+			KEY_SHA256=$(NETMIKE_STOREPASS="$(prop storePassword)" keytool -list -v -keystore "$STORE" \
+				-storepass:env NETMIKE_STOREPASS -alias "$(prop keyAlias)" 2>/dev/null \
+				| sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f' || true)
+			[ -n "$KEY_SHA256" ] || problem "cannot open the release key $STORE with the password and alias in phoneapp/keystore.properties"
+		fi
 	fi
+
+	# The source: a clean checkout of the tag, with its submodules (F-Droid builds the same, and compares)
 	if git submodule status | grep -q '^[-+U]'; then
 		problem "the submodules are not checked out as committed: git submodule update --init --recursive"
 	fi
-else
-	problem "$ROOT is not a git checkout"
-fi
-[ "$FORCE" = 1 ] || [ "$DRAFT" = 1 ] || [ ! -e "$PAGE" ] || problem "$PAGE is there already: --force replaces it"
-[ -f fastlane/metadata/android/en-US/images/icon.png ] || problem "the icon fastlane/metadata/android/en-US/images/icon.png is missing"
+	if [ "$MODE" = release ]; then
+		[ -z "$(git status --porcelain)" ] || problem "the working tree has changes or new files: a release is built from a clean checkout (or use --trial)"
+		[ "$(git describe --exact-match --tags HEAD 2>/dev/null || true)" = "$TAG" ] \
+			|| problem "HEAD is not tagged $TAG: commit, tag it (git tag $TAG), and run this again (or use --trial)"
+		[ "$FORCE" = 1 ] || [ ! -e "$PAGE" ] || problem "$PAGE is there already: --force replaces it"
+	fi
+	[ -f fastlane/metadata/android/en-US/images/icon.png ] || problem "the icon fastlane/metadata/android/en-US/images/icon.png is missing"
 
-# The AppImage tools: downloaded once into $TOOLS, and checked every time
-fetch_tool() {  # file name, URL, SHA-256
-	local file="$TOOLS/$1"
-	if [ ! -f "$file" ] && command -v curl >/dev/null 2>&1; then
-		mkdir -p "$TOOLS"
-		echo "Downloading $1"
-		curl -fsSL -o "$file.part" "$2" && mv "$file.part" "$file" || { rm -f "$file.part"; problem "cannot download $2"; return; }
+	# The AppImage tools: downloaded once into $TOOLS, and checked every time
+	fetch_tool() {  # file name, URL, SHA-256
+		local file="$TOOLS/$1"
+		if [ ! -f "$file" ] && command -v curl >/dev/null 2>&1; then
+			mkdir -p "$TOOLS"
+			echo "Downloading $1"
+			curl -fsSL -o "$file.part" "$2" && mv "$file.part" "$file" || { rm -f "$file.part"; problem "cannot download $2"; return; }
+		fi
+		if [ -f "$file" ] && [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$3" ]; then
+			problem "$file does not have the SHA-256 it should ($3): delete it, and it is downloaded again"
+			return
+		fi
+		chmod +x "$file" 2>/dev/null || true
+	}
+	fetch_tool linuxdeploy-x86_64.AppImage "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA256"
+	fetch_tool appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256"
+	fetch_tool runtime-x86_64 "$RUNTIME_URL" "$RUNTIME_SHA256"
+fi
+
+# ---- For publishing what --publish-only publishes: built already, and the same as releases/v<version>/SHA256SUMS ----
+if [ "$MODE" = publish-only ]; then
+	if [ ! -f "$PAGE/SHA256SUMS" ] || [ ! -f "$OUT/SHA256SUMS" ]; then
+		problem "there is no release $VERSION to publish: $PAGE/SHA256SUMS and $OUT/ come from ./publish.sh"
+	elif ! cmp -s "$PAGE/SHA256SUMS" "$OUT/SHA256SUMS" || ! (cd "$OUT" && sha256sum --quiet -c SHA256SUMS >/dev/null 2>&1); then
+		problem "the files in $OUT are not the ones $PAGE/SHA256SUMS lists: build them again (./publish.sh --force)"
 	fi
-	if [ -f "$file" ] && [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$3" ]; then
-		problem "$file does not have the SHA-256 it should ($3): delete it, and it is downloaded again"
-		return
+	git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || problem "there is no tag $TAG here"
+	git merge-base --is-ancestor "$TAG" HEAD 2>/dev/null || problem "the tag $TAG is not in the history of HEAD"
+fi
+
+# ---- For publishing: git and GitHub ----
+if [ "$MODE" != trial ]; then
+	BRANCH=$(git symbolic-ref -q --short HEAD || true)
+	[ -n "$BRANCH" ] || problem "HEAD is not on a branch, so there is nowhere to commit the release's page: git switch master"
+	[ -n "$(git config user.name)" ] && [ -n "$(git config user.email)" ] \
+		|| problem "git does not know who you are, to commit the release's page: git config user.name / user.email"
+	case "$(git remote get-url origin 2>/dev/null)" in
+		*github.com[:/]"$GH_REPO" | *github.com[:/]"$GH_REPO".git) ;;
+		*) problem "the remote 'origin' is not $REPO_URL" ;;
+	esac
+	if ! command -v gh >/dev/null 2>&1; then
+		problem "the command 'gh' is missing, to publish on GitHub (Debian, Ubuntu: gh; then gh auth login)"
+	elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
+		problem "gh is not logged in to GitHub: gh auth login"
+	elif [ "$(gh api "repos/$GH_REPO" --jq .permissions.push 2>/dev/null)" != true ]; then
+		problem "the GitHub account gh uses cannot push to $GH_REPO"
+	else
+		STATE=$(release_state)
+		case "$STATE" in
+			none) ;;
+			draft|public) [ "$MODE" = publish-only ] \
+				|| problem "GitHub has a release $TAG already ($STATE): ./publish.sh --publish-only finishes publishing it, or change VERSION" ;;
+			*) problem "cannot ask GitHub about the release $TAG: $STATE" ;;
+		esac
 	fi
-	chmod +x "$file" 2>/dev/null || true
-}
-fetch_tool linuxdeploy-x86_64.AppImage "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA256"
-fetch_tool appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256"
-fetch_tool runtime-x86_64 "$RUNTIME_URL" "$RUNTIME_SHA256"
+	# GitHub's branch and tag: the push must only add to them
+	if REMOTE=$(git ls-remote origin "refs/heads/$BRANCH" "refs/tags/$TAG" 2>/dev/null); then
+		theirs=$(awk -v r="refs/heads/$BRANCH" '$2 == r { print $1 }' <<<"$REMOTE")
+		[ -z "$theirs" ] || [ -z "$BRANCH" ] || git merge-base --is-ancestor "$theirs" HEAD 2>/dev/null \
+			|| problem "GitHub's $BRANCH has commits that are not here: git pull, and run this again"
+		theirs=$(awk -v r="refs/tags/$TAG" '$2 == r { print $1 }' <<<"$REMOTE")
+		ours=$(git rev-parse -q --verify "refs/tags/$TAG" || true)
+		[ -z "$theirs" ] || [ "$theirs" = "$ours" ] || problem "GitHub's tag $TAG is not the one here"
+	else
+		problem "cannot reach the repository on GitHub: git ls-remote origin"
+	fi
+fi
 
 if [ "${#problems[@]}" -gt 0 ]; then
-	printf '\nNothing was built. Fix these first:\n' >&2
+	printf '\nNothing was done. Fix these first:\n' >&2
 	printf '  - %s\n' "${problems[@]}" >&2
 	exit 1
+fi
+
+# =====================================================================================================================
+# Publishing: the page committed, the branch and the tag pushed, the files uploaded to a draft release, downloaded
+# again and checked, and then the release made public. Each step looks at what is done already, so that it can carry on.
+# =====================================================================================================================
+
+publish() {
+	PUBLISHING=1
+	local names uploads state check="$WORK/check-$TAG"
+	mapfile -t names < <(awk '{ print $2 }' "$PAGE/SHA256SUMS"; echo SHA256SUMS)
+	uploads=("${names[@]/#/$OUT/}")
+
+	if [ -n "$(git status --porcelain -- releases/)" ]; then
+		step "Committing the release's page"
+		git add -- releases/
+		git commit -q -m "Release $VERSION$([ "${STATE:-none}" = none ] || echo ": its page updated")" -- releases/
+		git log -1 --oneline
+	fi
+
+	step "Pushing $BRANCH and the tag $TAG to GitHub"
+	git push --atomic origin "$BRANCH" "refs/tags/$TAG"
+
+	state=$(release_state)
+	case "$state" in
+		none)
+			step "Uploading the files to a new GitHub release: a draft, that only you can see for now"
+			gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag --title "Net Mike $VERSION" \
+				--notes-file "$PAGE/README.md" "${uploads[@]}" ;;
+		draft)
+			step "Uploading the files to the draft GitHub release $TAG"
+			gh release edit "$TAG" --repo "$GH_REPO" --title "Net Mike $VERSION" --notes-file "$PAGE/README.md" >/dev/null
+			gh release upload "$TAG" --repo "$GH_REPO" --clobber "${uploads[@]}" ;;
+		public)
+			# Its files stay as they are; its text follows the page in the repository
+			step "The GitHub release $TAG is public already: its text brought up to date, and its files checked"
+			gh release edit "$TAG" --repo "$GH_REPO" --title "Net Mike $VERSION" --notes-file "$PAGE/README.md" >/dev/null ;;
+		*)
+			die "cannot ask GitHub about the release $TAG: $state" ;;
+	esac
+
+	step "Checking the files on GitHub: downloaded again, against SHA256SUMS"
+	rm -rf "$check"
+	mkdir -p "$check"
+	gh release download "$TAG" --repo "$GH_REPO" --dir "$check"
+	[ "$(ls -A "$check" | sort)" = "$(printf '%s\n' "${names[@]}" | sort)" ] \
+		|| die "the GitHub release $TAG has other files than ${names[*]}: $(ls -A "$check" | tr '\n' ' ')"
+	if ! cmp -s "$check/SHA256SUMS" "$PAGE/SHA256SUMS" || ! (cd "$check" && sha256sum --quiet -c SHA256SUMS); then
+		[ "$state" != public ] || PUBLISHING=0
+		die "the files on GitHub are not the ones built$([ "$state" = public ] && echo ", and the release is public: look at it on $REPO_URL/releases/tag/$TAG")"
+	fi
+	echo "All ${#names[@]} files on GitHub are the ones built."
+
+	if [ "$state" != public ]; then
+		step "Making the release public"
+		gh release edit "$TAG" --repo "$GH_REPO" --draft=false >/dev/null
+	fi
+	PUBLISHING=0
+	step "Published: $REPO_URL/releases/tag/$TAG"
+}
+
+if [ "$MODE" = publish-only ]; then
+	echo "All there: Net Mike $VERSION, built, in $OUT; GitHub's release: $STATE"
+	publish
+	exit 0
 fi
 echo "All there: Net Mike $VERSION (version code $VERSION_CODE), CMake ${HAVE_CMAKE}, Java ${JAVA_MAJOR}, NDK ${NDK_VERSION}"
 echo "Release key certificate SHA-256: $KEY_SHA256"
@@ -261,9 +400,11 @@ make_appimage testhub "Net Mike Test Hub" "Try Net Mike phones without a game" "
 make_appimage netmiked "Net Mike Daemon" "Phones as microphones for every application" "$WORK/cmake/daemon/netmiked" \
 	--exclude-library 'libpipewire-0.3.so*'
 
-# A user service for the AppImage, installed as ~/.local/bin/netmiked
+# A user service for ~/.local/bin/netmiked: the release page makes it a link to the AppImage unpacked in
+# ~/.local/lib/netmiked. Not the AppImage itself: it mounts itself with FUSE, through the setuid fusermount3, which the
+# service's NoNewPrivileges forbids, and its FUSE server would take twice the memory of netmiked, for as long as it runs.
 sed -e 's|^ExecStart=.*|ExecStart=%h/.local/bin/netmiked|' \
-	-e 's|^# The Net Mike Daemon.*|# The Net Mike Daemon (AppImage in ~/.local/bin/netmiked), for one user: systemctl --user enable --now netmiked|' \
+	-e 's|^# The Net Mike Daemon.*|# The Net Mike Daemon, as ~/.local/bin/netmiked, for one user: systemctl --user enable --now netmiked|' \
 	daemon/netmiked.service.in >"$OUT/netmiked.service"
 
 # =====================================================================================================================
@@ -306,8 +447,8 @@ TODAY=$(date -u +%F)
 CHANGES="fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
 
 {
-	if [ "$DRAFT" = 1 ]; then
-		printf '> **DRAFT, not a release:** built by `publish.sh --draft` from %s.\n\n' \
+	if [ "$MODE" = trial ]; then
+		printf '> **A TRIAL BUILD, not a release:** built by `publish.sh --trial` from %s.\n\n' \
 			"$([ -z "$(git status --porcelain)" ] && echo "commit $COMMIT" || echo "a working tree with changes, on commit $COMMIT")"
 	fi
 	cat <<-EOF
@@ -329,7 +470,7 @@ CHANGES="fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
 	row "netmiked-$VERSION-x86_64.AppImage" "\`netmiked\`, the Net Mike Daemon: phones as microphones for every application, through PipeWire"
 	row "testhub-$VERSION-x86_64.AppImage" "\`testhub\`: try phones without a game, with a live monitor of their pitch"
 	row "$CAPI_NAME.tar.gz" "\`libnetmike\`: the hub as a shared library with a C API, for games ([docs/API.md]($SOURCE/docs/API.md))"
-	row "netmiked.service" "A systemd user service for the \`netmiked\` AppImage"
+	row "netmiked.service" "A systemd user service for \`netmiked\`, unpacked from the AppImage (see Installing)"
 	row "SHA256SUMS" "The SHA-256 of each file, below"
 	cat <<-EOF
 
@@ -380,14 +521,21 @@ CHANGES="fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
 
 		An AppImage needs FUSE 2 (Debian, Ubuntu: \`libfuse2\`); without it, run it with \`--appimage-extract-and-run\`.
 
-		\`netmiked\` needs PipeWire as the sound server ([daemon/README.md]($SOURCE/daemon/README.md)). To run it as a
-		service at every login:
+		\`netmiked\` needs PipeWire as the sound server ([daemon/README.md]($SOURCE/daemon/README.md)). To try it, run
+		the AppImage. To run it as a service, at every login, unpack it once: the service then runs without FUSE, which
+		its security settings would not allow, and in a third of the memory:
 
-		    install -D -m 755 netmiked-$VERSION-x86_64.AppImage ~/.local/bin/netmiked
+		    chmod +x netmiked-$VERSION-x86_64.AppImage
+		    ./netmiked-$VERSION-x86_64.AppImage --appimage-extract     # unpacks into squashfs-root/
+		    rm -rf ~/.local/lib/netmiked && mkdir -p ~/.local/lib ~/.local/bin
+		    mv squashfs-root ~/.local/lib/netmiked
+		    ln -sf ~/.local/lib/netmiked/AppRun ~/.local/bin/netmiked
 		    install -D -m 644 netmiked.service ~/.config/systemd/user/netmiked.service
 		    systemctl --user daemon-reload
 		    systemctl --user enable --now netmiked
 		    ~/.local/bin/netmiked --pair      # the pairing QR code
+
+		To update it, do the same with the new AppImage, then \`systemctl --user restart netmiked\`.
 
 		**libnetmike** links OpenSSL 3, Opus and Avahi from the system (Debian, Ubuntu: \`libssl3 libopus0
 		libavahi-client3\`). \`include/netmike.h\` is its header. Unpacked anywhere, pkg-config finds it with
@@ -397,8 +545,8 @@ CHANGES="fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
 	EOF
 } >"$OUT/README.md"
 
-# The page and its checksums in the repository, and the list of all releases, newest first (not for a draft)
-if [ "$DRAFT" = 0 ]; then
+# The page and its checksums in the repository, and the list of all releases, newest first (not for a trial)
+if [ "$MODE" = release ]; then
 	rm -rf "$PAGE"
 	mkdir -p "$PAGE"
 	cp "$OUT/README.md" "$OUT/SHA256SUMS" "$PAGE/"
@@ -420,33 +568,16 @@ if [ "$DRAFT" = 0 ]; then
 fi
 
 # =====================================================================================================================
-# 7. Done
+# 7. Done, and published
 # =====================================================================================================================
 
-step "Done: $OUT"
+step "Built: $OUT"
 (cd "$OUT" && ls -l)
 echo
 cat "$OUT/SHA256SUMS"
-if [ "$DRAFT" = 1 ]; then
+if [ "$MODE" = trial ]; then
 	echo
-	echo "A draft: nothing to commit or upload. A release: commit, tag $TAG, and run ./publish.sh without --draft."
-else
-	rel="${OUT#"$ROOT"/}"
-	upload=$(printf ' \\\n        %s' "${FILES[@]/#/$rel/}" "$rel/SHA256SUMS")
-	cat <<-EOF
-
-		Left to do (publish.sh changes nothing in git or on GitHub):
-
-		1. Commit the page and its checksums, and push them with the tag:
-
-		    git add releases/
-		    git commit -m "Release $VERSION"
-		    git push && git push origin $TAG
-
-		2. Make the GitHub release as a draft, which only you can see (--verify-tag: only if $TAG is on GitHub already):
-
-		    gh release create $TAG --draft --verify-tag --title "Net Mike $VERSION" --notes-file $PAGE/README.md$upload
-
-		3. Look at it on $REPO_URL/releases, and publish it there.
-	EOF
+	echo "A trial: nothing committed or published. A release: commit, tag $TAG, and run ./publish.sh."
+	exit 0
 fi
+publish

@@ -191,7 +191,7 @@ struct PhoneSession::Impl {
 	bool encoderHigh = false;      // Which of the two bit rates encoder is for
 	std::vector<float> audioFrame = std::vector<float>(kAudioFrameSamples);
 	std::size_t audioFill = 0;     // Samples in audioFrame
-	double levelPeak = 0.0;        // Peak power with decay, as the analyzer measures it, for voice mode
+	double levelPeak = 0.0;        // Peak power with decay, as the analyzer measures it, for voice and idle mode
 	std::uint32_t audioSeq = 0;
 	std::uint8_t opusBuf[kMaxOpusPacket];
 
@@ -244,7 +244,8 @@ struct PhoneSession::Impl {
 	}
 	/// What is being sent, for the log
 	std::string sendingText() const {
-		return muted ? "muted, sending nothing" : mode == SendMode::Audio ? "sending audio" : "sending pitch";
+		if (muted) return "muted, sending nothing";
+		return mode == SendMode::Idle ? "idle, sending nothing" : std::string("sending ") + toString(mode.load());
 	}
 
 	// ---- Signalling (callbacks register at once, work goes to the worker) ----
@@ -505,7 +506,8 @@ struct PhoneSession::Impl {
 		if (label == kControlLabel) {
 			control = dc;
 			std::string hello = json{{"t", "hello"}, {"name", opt.name}, {"colour", opt.colour}, {"analyzer", toString(analyzerKind.load())},
-			  {"analyzers", {toString(PitchAnalyzer::Performous), toString(PitchAnalyzer::Usdx), toString(PitchAnalyzer::Vocaluxe)}}}.dump();
+			  {"analyzers", {toString(PitchAnalyzer::Performous), toString(PitchAnalyzer::Usdx), toString(PitchAnalyzer::Vocaluxe)}},
+			  {"modes", {toString(SendMode::Pitch), toString(SendMode::Audio), toString(SendMode::Idle)}}}.dump();
 			std::weak_ptr<rtc::DataChannel> w = dc;
 			// The state goes on the worker after hello, so a later setMuted() cannot be overtaken by it
 			auto greet = [this, w, hello] {
@@ -590,9 +592,10 @@ struct PhoneSession::Impl {
 	// ---- Audio ----
 
 	void feed(float const* samples, std::size_t count, std::int64_t lastSampleUs) {
-		if (mode == SendMode::Audio) {
-			// No pitch analysis while chatting: nothing would use it. The UI still gets the level.
-			if (!muted) feedAudio(samples, count, lastSampleUs);
+		SendMode const now = mode;
+		if (now != SendMode::Pitch) {
+			// No pitch analysis while chatting or idle: nothing would use it. The UI still gets the level.
+			if (now == SendMode::Audio && !muted) feedAudio(samples, count, lastSampleUs);
 			else audioFill = 0;  // Drop a partial frame: the next one starts fresh
 			recent.clear();  // Back in pitch mode, the first packet must not repeat frames from before
 			inHop = 0;

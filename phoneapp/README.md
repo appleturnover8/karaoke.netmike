@@ -42,6 +42,8 @@ Below, "the hub" is what the app connects to: `testhub`, a karaoke game such as 
 
   1. Start `testhub`; it accepts 4 Net Mikes.
   2. In the app, choose a Player Name and a Player Colour (both remembered as soon as they are changed).
+     Until you pick a colour, it is the bright one nearest to the device's theme (Android 12 and later) or wallpaper
+     (Android 8.1 to 11), or Blue if that gives none.
   3. Tap Scan to Connect and point the camera at the QR code testhub opened (Microphones > Pairing QR code opens it
      again). The app asks for the camera permission the first time; it uses the camera for nothing else. If
      scanning fails, "QR code failed? Type code" in the scanner asks for the code printed under the QR code.
@@ -54,8 +56,8 @@ Below, "the hub" is what the app connects to: `testhub`, a karaoke game such as 
      heard from it for 3 s: a crash, or Wi-Fi out of reach) the app turns the microphone off and waits for the hub to
      connect again, which it does by itself. After 1 minute the app goes back to Scan to Connect.
   5. While the hub is connected, Mute is at the top, and says under it what is leaving the device: Sending Pitch
-     Data (green), Sending Voice (red: your voice can be heard) or Off (amber: muted). The hub chooses Pitch Data
-     or Voice; Mute is yours alone. Without a connection it is hidden ("Waiting for" the computer, once scanned); a mute
+     Data (green), Sending Voice (red: your voice can be heard), Idle (grey: nothing, until the hub asks) or Off
+     (amber: muted). The hub chooses between the first three; Mute is yours alone. Without a connection it is hidden ("Waiting for" the computer, once scanned); a mute
      carries over to the next connection.
   6. Player Colour shows the colour the hub gave you. The app sends your colour as its RGB value; if it looked too
      like another player's, the hub moves it just far enough away (lighter, darker or more or less saturated,
@@ -63,12 +65,17 @@ Below, "the hub" is what the app connects to: `testhub`, a karaoke game such as 
      ("Red was too like another player's"); the saved preference stays as chosen.
   7. The meter shows the note sung, or "silent". In voice mode there is no pitch analysis (it would only waste
      battery), so it shows "chatting" or "quiet", from the level alone, and the pitch graph is hidden. The
-     microphone is sent all the same while it is "quiet": only Mute stops that.
-  8. Options, in the ⋮ menu at the top right, has three switches. They work at once and are remembered. The first two,
+     microphone is sent all the same while it is "quiet": only Mute stops that. While Idle it shows "waiting for a
+     song": the microphone stays on, for the meter and so that the next song starts at once, but nothing is analysed
+     or sent. An option turns it off (see 8).
+  8. Options, in the ⋮ menu at the top right, has four switches. They work at once and are remembered. The first two,
      off at first, are for voice mode; pitch mode never uses them: they would change what the pitch analysis hears.
        - Higher Bitrate Sound: Opus at 96 instead of 32 kbit/s, as music rather than speech, without error correction.
        - Noise Suppression: the device's own, on the microphone source Android has for calls (VOICE_COMMUNICATION). How
          well it works, and how loud it is, depends on the device. Greyed out if it has none.
+       - Turn Microphone Off When Idle, off at first: the microphone is off while the hub asks for nothing (Idle), and
+         there is no meter. It comes back on by itself when the hub asks for pitch or voice, which takes a moment.
+         Android asks for permission only the first time, not each time.
        - Dim Screen When Singing, on at first: while connected, turns the app's brightness right down on the first sound,
          and back up after 5 s of "silent" or "quiet" (see 7). A touch lights the screen for 2 s.
   9. The log, for when something goes wrong, is in the ⋮ menu too.

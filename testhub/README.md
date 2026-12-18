@@ -48,11 +48,12 @@ itself (`HubOptions::initialSlots`) accepts none until told to.
 F10 opens the menu (also Alt+F, Alt+M, or the mouse). The connection log, including the handshake steps, clock
 estimates and frame statistics, goes to `testhub.log` in the current directory.
 
-Pitch Data or Voice: each slot asks its phone for Pitch Data (singing, the default) or Voice (chatting). Click the
-`[ Pitch Data ]` or `[ Voice ]` button in the slot's border, or press the slot's number (1-9) to toggle it; Audio >
-Everyone: Pitch Data / Everyone: Voice switches them all. The tag in each box's border shows what the phone reports
-it is sending, in the app's words: Sending Pitch Data, Sending Voice or Off (muted), with `-> Voice` while it has not
-yet done what was asked. Audio is played on the default output after a 60 ms jitter buffer; Audio > Speakers
+Pitch Data, Voice or Idle: each slot asks its phone for Pitch Data (singing, the default), Voice (chatting) or nothing
+(Idle). Click the `[ Pitch Data ]`, `[ Voice ]` or `[ Idle ]` button in the slot's border, or press the slot's number
+(1-9) for the next of them; Audio > Everyone: Pitch Data / Everyone: Voice / Everyone: Idle switches them all. The tag in
+each box's border shows what the phone reports it is sending, in the app's words: Sending Pitch Data, Sending Voice,
+Idle or Off (muted), with `-> Voice` while it has not yet done what was asked. A phone with an older app does not
+know Idle: it goes on with (or back to) Pitch Data, and shows `-> Idle`. Audio is played on the default output after a 60 ms jitter buffer; Audio > Speakers
 on/off (or `--speakers-off` at start) silences it, e.g. when a phone near the speakers starts to howl. Only the phone
 can mute itself.
 

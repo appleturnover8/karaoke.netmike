@@ -267,8 +267,9 @@ void updateMicrophones(Audio& audio) {
 void updateSendMode(Audio& audio) {
 	State& s = state();
 	if (!s.running) return;
-	bool const singing = audio.isSinging() && !audio.isPaused();
-	SendMode const mode = !singing && config["audio/pass-through"].b() ? SendMode::Audio : SendMode::Pitch;
+	bool const singing = audio.isSinging();
+	SendMode mode = singing ? SendMode::Pitch : SendMode::Idle;  // Pitch while paused too: an idle phone may take a moment to resume
+	if (config["audio/pass-through"].b() && (!singing || audio.isPaused())) mode = SendMode::Audio;
 	if (s.mode == mode && s.modeSlots == s.slots) return;
 	auto hub = currentHub();
 	for (std::size_t slot = 0; slot < s.slots; ++slot) hub->setMode(slot, mode);

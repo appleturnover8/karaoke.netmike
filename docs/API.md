@@ -36,6 +36,7 @@ integration is in `integrations/performous/` and is described in [How Performous
 | **Pairing code** | 26 random characters (128 bits) that the game shows, as a QR code and as text. A phone that has it can connect; one that does not cannot. Both sides prove that they know it before anything else is sent. |
 | **Pitch mode** | The phone sends what it hears as pitch frames: a frequency and a level, 100 times a second. For singing. Every connection starts in pitch mode. |
 | **Audio mode** | The phone sends its microphone as Opus audio. For chatting between songs. |
+| **Idle mode** | The phone sends nothing, and analyses nothing, until the game asks for pitch or audio. For when the game has no use for either: menus, for example. The phone's user can choose that it turns the microphone off too, which then takes a moment to come back, so do not idle where singing can resume at once (a paused song). |
 | **Mute** | The phone sends nothing. Only the phone's user can mute or unmute it; the game is told. |
 
 Who connects to whom is the reverse of what one might expect:
@@ -266,7 +267,7 @@ if (fresh && p->freq > 0.0f) {
 ```
 
 - `latestPitch()` is cheap (one mutex) and safe from any thread. It returns nothing while the slot has no phone, or
-  while its phone is muted or in audio mode.
+  while its phone is muted, or in audio or idle mode.
 - **Freshness.** A phone sends a packet of frames every 20 ms, so a newest frame much older than usual means the
   phone has stopped sending: it went out of Wi-Fi range, or its app went to the background. Performous treats a
   frame older than 250 ms as silence.
@@ -331,13 +332,20 @@ hub->mixAudio(out, frames);
 ```
 
 The mode is kept per slot: a phone that connects later gets the slot's mode. The phone's user can always mute.
+
+If the game does not play their voice, ask for `netmike::SendMode::Idle` between songs instead: the phones then send
+nothing, which saves their batteries.
+
 `SlotView::sending` and `SlotView::muted` (from `view()`) say what each phone is actually sending, for showing on
-screen. While a slot is in audio mode `latestPitch()` returns nothing for it.
+screen. While a slot is in audio or idle mode `latestPitch()` returns nothing for it.
 
 To play or record each phone separately, call `hub->readAudio(slot, out, frames)` for each slot instead of `mixAudio()`.
 
 Both keep a jitter buffer per phone, of `HubOptions::audioBufferMs` (60 ms). Mind feedback: a phone near the speakers will howl. The app
-warns its user with a red "Sending Voice" button. Performous does not use audio mode yet; testhub does (section 10).
+warns its user with a red "Sending Voice" button.
+
+A phone with an app from before idle mode does not know it. The hub asks such a phone for pitch instead, so it never goes
+on sending its voice; `SlotView::sending` then says `Pitch`.
 
 ### 5.8 Logging
 
@@ -401,7 +409,7 @@ class Hub {
 | `~Hub()` | Stops discovery, closes every connection (telling `onPlayer` each player left), joins the worker thread. |
 | `setSlotCount(n)` | Accept `n` phones at once (0 to `kMaxSlots`; 0: none). Lowering it disconnects the phones in slots `n` and above. Asynchronous. |
 | `setReservedColours(c)` | Replaces `HubOptions::reservedColours`, for phones that connect from now on. Asynchronous. |
-| `setMode(slot, mode)` | What the phone in `slot` should send: `SendMode::Pitch` or `SendMode::Audio`. Kept for the slot, so a phone that connects later is asked too. Asynchronous. |
+| `setMode(slot, mode)` | What the phone in `slot` should send: `SendMode::Pitch`, `SendMode::Audio` or `SendMode::Idle` (nothing; an older phone, which does not know it, is asked for pitch). Kept for the slot, so a phone that connects later is asked too. Asynchronous. |
 | `mixAudio(out, frames)` | Overwrites `out` with the mix of every phone in audio mode: mono, 48000 Hz, clamped to [-1, 1]; silence when there is none. Call from the audio output callback. |
 | `readAudio(slot, out, frames)` | Overwrites `out` with the audio of the phone in `slot` alone: mono, 48000 Hz; silence while it sends none. Use this or `mixAudio()`, not both: each takes the audio it returns. |
 | `view()` | A snapshot of the hub and every slot, at most 50 ms old. Copies about 12 s of pitch history per slot. For the UI and diagnostics. |
@@ -495,7 +503,7 @@ queue work for it. A fallback network scan runs on a thread of its own and hands
 | `std::optional<std::uint32_t> parseColour(std::string_view)`, `std::string formatColour(std::uint32_t)` | `"#rrggbb"` and `0xRRGGBB` |
 | `std::string sanitiseName(std::string_view, std::size_t maxChars = 24)` | Valid UTF-8 only, no control or bidirectional-override characters, at most `maxChars` code points, trimmed |
 | `bool isLocalAddress(std::string const&)` | Loopback, private, link-local or unique-local address (see [8.12](#812-local-addresses-only)) |
-| `toString(SendMode)`, `parseSendMode()` | `"pitch"` and `"audio"` |
+| `toString(SendMode)`, `parseSendMode()` | `"pitch"`, `"audio"` and `"idle"` |
 
 ### 6.6 Colours (`colour_spacing.hh`)
 
@@ -518,7 +526,7 @@ to the game, called from four places:
 | Function | Called from | What it does |
 |---|---|---|
 | `updateMicrophones(Audio&)` | The main menu, every frame | Starts, resizes or stops the hub to match the setting, and keeps one microphone per slot |
-| `updateSendMode(Audio&)` | The main loop, every frame, after any screen change | Asks the phones for pitch while someone sings, else for their voice |
+| `updateSendMode(Audio&)` | The main loop, every frame, after any screen change | Asks the phones for pitch while someone sings, else for their voice, or nothing |
 | `menuNotice()` | The main menu, when drawing | The pairing code and URI, while the hub accepts phones |
 | `shutdownHub()` | `main()`, at exit | Stops the hub, then `rtc::Cleanup()` |
 
@@ -570,12 +578,13 @@ notices take turns, 7 seconds each.
 
 **Events.** `onPlayer` logs "Network Player "NAME" joined the game" or "left the game".
 
-**Pitch while singing, voice the rest of the time.** Performous marks when someone sings: a song from its start
+**Pitch while singing, voice or nothing the rest of the time.** Performous marks when someone sings: a song from its start
 until the score screen, and the practice screen (`Audio::setSinging()`). `updateSendMode()` asks every slot for
 `SendMode::Pitch` while someone sings and the song is not paused. The rest of the time (the menus, the song browser,
 a paused song, the score screen) it asks for `SendMode::Audio` if `audio/pass-through` (Microphone pass-through) is
-on, so phones send their voice only when it will be played; else for pitch. It calls `setMode()` only when that
-changes, or when the number of slots does.
+on, so phones send their voice only when it will be played. With it off, it asks for `SendMode::Idle`, since nothing would
+use what they send; but a paused song stays in pitch mode, because an idle phone may turn its microphone off, which would
+cost the first notes after the pause. It calls `setMode()` only when the mode changes, or when the number of slots does.
 
 The practice screen counts as singing, so phones send pitch there: the screen shows the pitch each microphone
 hears, and a phone sending its voice sends no pitch. The voice would also come too late to sing along with: the
@@ -608,7 +617,7 @@ brief, and `hub/hub.cc` is the reference implementation. "Phone" means the Net M
 4. **WebRTC.** The hub's peer connection has three data channels: `control`, `pitch` and `audio`. Once they are open,
    both sides close the WebSocket.
 5. **Streaming.** The phone says hello on `control`; the hub replies with a welcome, pings every 500 ms and says
-   which mode it wants; the phone sends pitch or audio.
+   which mode it wants; the phone sends pitch or audio, or nothing when idle.
 
 ```mermaid
 sequenceDiagram
@@ -624,7 +633,7 @@ sequenceDiagram
     Note over P: gathers candidates
     P->>H: {"t":"answer","sdp":A,"mac":MAC("answer",Np,Nh,A)}
     H-->P: ICE + DTLS + SCTP; data channels open; both close the WebSocket
-    P->>H: control: {"t":"hello","name":...,"colour":"#rrggbb","analyzer":...,"analyzers":[...]}
+    P->>H: control: {"t":"hello","name":...,"colour":"#rrggbb","analyzer":...,"analyzers":[...],"modes":[...]}
     P->>H: control: {"t":"state","mode":"pitch","muted":false}
     H->>P: control: {"t":"welcome","slot":1,"colour":"#rrggbb"}
     loop every 500 ms
@@ -787,7 +796,7 @@ Data channels, created by the hub before it makes the offer:
 The phone closes any data channel with another label. When it has all three, it closes the WebSocket. The hub counts
 the connection as up when the peer connection is connected and all three channels are open; then it closes its end of
 the WebSocket too, sends a first ping, and, if the slot wants audio, a `mode` message. Phones start every connection
-in pitch mode.
+in pitch mode. If the slot wants idle, the hub sends that once hello has said that the phone knows it.
 
 If the WebSocket closes before the hub has the authenticated answer, the connection has failed. After that, a closing
 WebSocket is expected.
@@ -798,13 +807,13 @@ JSON text messages. Receivers ignore types they do not know.
 
 | Direction | Message | Meaning |
 |---|---|---|
-| phone to hub | `{"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A,...]}` | Sent when `control` opens. `N`: the player name. `C`: the colour the player chose, `"#rrggbb"` (sRGB). `A`: the pitch analysis it runs now, always `"performous-analyzer"` at first. `"analyzers"`: every analysis it can run, `"performous-analyzer"`, `"usdx-analyzer"` and `"vocaluxe-analyzer"`; older phones leave it out and run Performous' only. |
+| phone to hub | `{"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A,...],"modes":[M,...]}` | Sent when `control` opens. `N`: the player name. `C`: the colour the player chose, `"#rrggbb"` (sRGB). `A`: the pitch analysis it runs now, always `"performous-analyzer"` at first. `"analyzers"`: every analysis it can run, `"performous-analyzer"`, `"usdx-analyzer"` and `"vocaluxe-analyzer"`; older phones leave it out and run Performous' only. `"modes"`: every mode it knows, `"pitch"`, `"audio"` and `"idle"`; older phones leave it out and know only the first two. |
 | hub to phone | `{"t":"welcome","slot":I,"colour":C}` | The reply to hello. `I`: the slot, from 1. `C`: the colour the game shows for this player, `"#rrggbb"`: the one asked for, or the nearest that is distinct enough ([8.13](#813-colours)). |
 | hub to phone | `{"t":"ping","id":I,"t1":T}` | At least once a second (the reference hub: every 500 ms). `I`: an integer, increasing. `T`: the hub's clock, µs. |
 | phone to hub | `{"t":"pong","id":I,"t1":T,"t2":U}` | The reply, sent at once. `I` and `T` copied from the ping; `U`: the phone's clock when it replied, µs. |
-| hub to phone | `{"t":"mode","mode":"pitch"\|"audio"}` | What to send while not muted |
+| hub to phone | `{"t":"mode","mode":"pitch"\|"audio"\|"idle"}` | What to send while not muted. `"idle"`: nothing. Send that only to a phone that listed it in hello: an older one ignores it, and goes on sending what it was sending, which may be its voice. Ask it for `"pitch"` instead. |
 | hub to phone | `{"t":"analyzer","name":A}` | Which pitch analysis to run, one the phone listed in hello: `"performous-analyzer"`, `"usdx-analyzer"` or `"vocaluxe-analyzer"`. Every connection starts with Performous'; the reference hub sends this after welcome only when the game wants another. The phone switches at its next frame. |
-| phone to hub | `{"t":"state","mode":"pitch"\|"audio","muted":B,"analyzer":A}` | What the phone is doing: sent right after hello, in reply to every `mode` and `analyzer` (even one that changes nothing, or that it does not know), and whenever the user mutes or unmutes. `A`: the pitch analysis it runs; older phones leave it out (Performous'). |
+| phone to hub | `{"t":"state","mode":"pitch"\|"audio"\|"idle","muted":B,"analyzer":A}` | What the phone is doing: sent right after hello, in reply to every `mode` and `analyzer` (even one that changes nothing, or that it does not know), and whenever the user mutes or unmutes. `A`: the pitch analysis it runs; older phones leave it out (Performous'). |
 
 The hub should sanitise the name ([8.14](#814-names)) and give one to a phone that sends none (the reference hub:
 `"Player N"`). A colour that is not `#rrggbb` counts as blue (`#0000ff`).
@@ -845,12 +854,12 @@ connection):
 
 **What the app sends.** The analyser makes a frame every 10 ms (100 a second). Every second frame (every 20 ms) the
 app sends a packet holding the last 8 frames, so each frame is sent 4 times. A lost packet costs nothing as long as
-one of the next three arrives. When it resumes sending after muting or audio mode, its first packet holds only new
+one of the next three arrives. When it resumes sending after muting, audio mode or idle mode, its first packet holds only new
 frames.
 
 **Receiving.** Keep the highest sequence number seen. Skip frames at or below it (duplicates); a jump of more than 1
 means frames were lost. The reference hub counts a jump of 1000 or more as a restart rather than as lost frames.
-After the phone has stopped sending pitch (muted, or audio mode), start the sequence check afresh when it resumes.
+After the phone has stopped sending pitch (muted, or audio or idle mode), start the sequence check afresh when it resumes.
 
 ### 8.10 Clocks and latency
 
@@ -1011,8 +1020,8 @@ netmike::PhoneStatus s = session.status();           // State, hub, slot, colour
 | `serviceName` | the player name | The mDNS instance name |
 
 In pitch mode the session runs Performous' `Analyzer` on the samples, one frame per 10 ms. In audio mode it skips the
-analysis, resamples to 48 kHz if need be (linear interpolation), and encodes 20 ms Opus frames. Muted, it sends
-nothing.
+analysis, resamples to 48 kHz if need be (linear interpolation), and encodes 20 ms Opus frames. In idle mode it only
+measures the level, for the app's meter; the app can also turn the microphone off then. Muted, it sends nothing.
 
 What the app adds around it, on Android: capture with `AudioRecord` (the UNPROCESSED source where the device has one,
 else VOICE_RECOGNITION; in audio mode with Noise Suppression on, VOICE_COMMUNICATION), mDNS advertising with `NsdManager`, a low-latency Wi-Fi lock, the QR scanner (CameraX and
@@ -1035,7 +1044,7 @@ Build and install it (needs JDK 17, CMake 3.28 and Ninja on `PATH`, and the Andr
 
 In the app: choose a player name and colour, tap Scan to Connect, and scan the game's QR code (or tap "QR code
 failed? Type code"). The app then listens until a hub connects, and shows what it is sending: "Sending Pitch Data"
-(green), "Sending Voice" (red) or "Off" (amber, muted). The log is in the ⋮ menu.
+(green), "Sending Voice" (red), "Idle" (grey: nothing) or "Off" (amber, muted). The log is in the ⋮ menu.
 
 The desktop build runs the same native code on a computer, with its microphone or a synthesised voice:
 
@@ -1067,8 +1076,8 @@ trip, frame age, frames and losses, and its pitch over the last seconds as a gra
 | `--verbose` | Include libdatachannel's debug output in the log |
 
 In the monitor, F10 (or Alt+F, Alt+M, or the mouse) opens the menu: Microphones > Add/Remove changes the number of
-slots, Microphones > Pairing QR code shows the QR code again, and Audio switches every phone between Pitch Data and
-Voice and turns the speakers on or off. Each box's `[ Pitch Data ]` / `[ Voice ]` button, or the slot's number key,
+slots, Microphones > Pairing QR code shows the QR code again, and Audio switches every phone between Pitch Data,
+Voice and Idle and turns the speakers on or off. Each box's `[ Pitch Data ]` / `[ Voice ]` / `[ Idle ]` button, or the slot's number key,
 switches that phone. The log has every handshake step, the clock estimates, and frame statistics every 5 seconds.
 
 ### 10.3 minimal_hub and minimal_hub_c
@@ -1096,7 +1105,7 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
 | The hub never finds the phone | Not on the same network or VLAN; a guest Wi-Fi with client isolation; mDNS blocked. Try `--peer <address>:47300` with an address the app shows. On Linux, is `avahi-daemon` running? |
 | "phone failed authentication (different pairing code?)" | The phone has another code: scan again |
 | "phone refused: [busy]" | The phone is connected to another hub |
-| Connected, but no pitch | The app went to the background (Android silences it); the phone is muted or in audio mode (`SlotView::sending`) |
+| Connected, but no pitch | The app went to the background (Android silences it); the phone is muted, or in audio or idle mode (`SlotView::sending`) |
 | "Refusing ...: not a local network address" | The phone's address is not private or link-local, for example on a network that uses public addresses internally |
 | Pitch arrives late or in bursts | Wi-Fi power saving, which can hold packets back for 100 ms or more; compare `ageMs` and `rttMs`. The app holds a low-latency Wi-Fi lock while it runs. |
 
@@ -1117,7 +1126,8 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
   knows the code takes one.
 - **Strangers cannot keep a phone busy** by connecting to it and saying nothing: it goes on listening until a hub has
   authenticated, and limits how many unauthenticated connections there are, and for how long.
-- **The phone's user controls the microphone.** It is on only while a hub is connected; Mute is always available,
+- **The phone's user controls the microphone.** It is on only while a hub is connected, and, if the user
+  chose so in Options, off in idle mode; Mute is always available,
   and only the phone's user can use it. The app always shows what it is sending.
 - **Untrusted input.** Names, and other text that is logged or shown, are sanitised, colours parsed strictly, packets checked for size and range, and
   signalling messages limited to 64 KiB. Text another device sent, other than a player's name, is shown in `[` and `]`

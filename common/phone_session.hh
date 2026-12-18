@@ -40,7 +40,7 @@ struct PhoneStatus {
 	std::string error;       ///< Why the last session ended, if it failed
 	SendMode mode = SendMode::Pitch;  ///< What the hub asked for (pitch until it asks otherwise)
 	PitchAnalyzer analyzer = PitchAnalyzer::Performous;  ///< The pitch analysis the hub asked for
-	bool muted = false;      ///< True: sending nothing, whatever the mode
+	bool muted = false;      ///< True: sending nothing, whatever the mode (idle mode sends nothing either)
 	float freq = 0.0f;       ///< Latest detected pitch, Hz (0 = none)
 	float stableDb = -200.0f;
 	float peakDb = -200.0f;  ///< Input level

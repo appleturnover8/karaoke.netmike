@@ -19,8 +19,9 @@ interface MicSource {
 
 /**
  * Saved as soon as they change. [code]: as scanned or typed (normalised when used); [hub]: the name of the computer it
- * pairs with, if known; [nameChosen]: the user has edited [name], so it is never replaced by a default. The options
- * [highBitrate] and [noiseSuppression] are for voice mode only; [dimWhenSinging] is for both modes.
+ * pairs with, if known; [nameChosen]: the user has edited [name], so it is never replaced by a default, and
+ * [colourChosen] the same for [colour]. The options [highBitrate] and [noiseSuppression] are for voice mode only; [dimWhenSinging] is for both modes;
+ * [micOffWhenIdle] for neither.
  */
 data class MikeSettings(
     val name: String = "",
@@ -28,9 +29,11 @@ data class MikeSettings(
     val code: String = "",
     val hub: String = "",
     val nameChosen: Boolean = false,
+    val colourChosen: Boolean = false,
     val highBitrate: Boolean = false,
     val noiseSuppression: Boolean = false,
     val dimWhenSinging: Boolean = true,
+    val micOffWhenIdle: Boolean = false,
 )
 
 /** What differs between Android and the desktop. All calls happen on the UI thread. */
@@ -41,6 +44,8 @@ interface Platform {
     val defaultName: String
     /** This device's name (the default player name before [defaultName] could be the user's). */
     val deviceName: String
+    /** This device's theme or wallpaper colours (ARGB), most important first, for [defaultColour]; empty if it has none to give. */
+    val themeColours: List<Long>
 
     fun hasMicPermission(): Boolean
     fun requestMicPermission(onResult: (Boolean) -> Unit)

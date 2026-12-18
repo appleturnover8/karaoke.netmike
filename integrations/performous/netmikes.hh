@@ -4,8 +4,8 @@
 
 // Net Mike in Performous (prototype): runs the hub and gives each of its slots a microphone, as the
 // audio/net_mikes setting asks. Phones send the pitch they found while someone sings (a song, or the practice
-// screen); the rest of the time, if audio/pass-through is on, they send their voice, which Performous plays like the
-// wired microphones.
+// screen); the rest of the time, they send their voice if audio/pass-through is on, which Performous plays like the
+// wired microphones, and nothing if it is off.
 //
 // The setting is only changed from the main menu, so only the main menu calls updateMicrophones(): never while a
 // song or the practice screen is using the microphones. That is what makes it safe to add and remove microphones
@@ -24,7 +24,9 @@ namespace netmike {
 void updateMicrophones(Audio& audio);
 
 /// Asks the phones for pitch while someone sings (Audio::isSinging(), and not paused), else for their voice if
-/// audio/pass-through is on: the voice is then played with the wired microphones (Audio::setPassThroughSource()).
+/// audio/pass-through is on: the voice is then played with the wired microphones (Audio::setPassThroughSource()). Else
+/// asks them to idle: nothing would use what they send. But not while a song is only paused: they may turn their
+/// microphones off to idle, and would miss the first notes after the pause.
 /// Cheap when nothing has changed: call it every frame, on every screen, after any screen change.
 void updateSendMode(Audio& audio);
 

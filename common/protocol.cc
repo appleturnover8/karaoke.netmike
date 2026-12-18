@@ -100,12 +100,18 @@ char const* version() {
 }
 
 char const* toString(SendMode mode) {
-	return mode == SendMode::Audio ? "audio" : "pitch";
+	switch (mode) {
+	  case SendMode::Pitch: return "pitch";
+	  case SendMode::Audio: return "audio";
+	  case SendMode::Idle: return "idle";
+	}
+	return "?";
 }
 
 std::optional<SendMode> parseSendMode(std::string_view text) {
 	if (text == "pitch") return SendMode::Pitch;
 	if (text == "audio") return SendMode::Audio;
+	if (text == "idle") return SendMode::Idle;
 	return std::nullopt;
 }
 

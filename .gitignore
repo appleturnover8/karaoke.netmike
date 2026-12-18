@@ -7,3 +7,5 @@ testhub.log
 # The phone app has its own .gitignore (phoneapp/.gitignore)
 # Editor backup files
 *~
+# What publish.sh builds
+/dist/

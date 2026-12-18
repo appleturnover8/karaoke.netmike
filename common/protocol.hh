@@ -21,18 +21,23 @@
 //
 // Data channels, both created by the hub:
 //   "control" reliable, ordered, JSON:
-//     phone -> hub {"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A...]}   C: "#rrggbb", sRGB
+//     phone -> hub {"t":"hello","name":N,"colour":C,"analyzer":A,"analyzers":[A...],"modes":[M...]}   C: "#rrggbb",
+//                                                         sRGB
 //                                                         A: the pitch analysis it runs now (always
 //                                                         "performous-analyzer" at first); "analyzers": every one it
-//                                                         can run (missing from older phones: Performous' only)
+//                                                         can run (missing from older phones: Performous' only).
+//                                                         "modes": every mode it knows (missing from older
+//                                                         phones: "pitch" and "audio" only)
 //     hub -> phone {"t":"welcome","slot":I,"colour":C}       C: "#rrggbb", the colour Performous shows; another
 //                                                         one if the request was too close to another microphone's
 //     hub -> phone {"t":"ping","id":I,"t1":hubUs}           At least once a second: a phone that hears no ping for
 //                                                         kHubSilenceLimitUs takes the hub as gone and ends the
 //                                                         session (a crashed hub, or Wi-Fi out of reach, says nothing)
 //     phone -> hub {"t":"pong","id":I,"t1":hubUs,"t2":phoneUs}
-//     hub -> phone {"t":"mode","mode":"pitch"|"audio"}  What to send: pitch (singing) or audio (chatting). Every
-//                                                         connection starts in pitch mode.
+//     hub -> phone {"t":"mode","mode":"pitch"|"audio"|"idle"}  What to send: pitch (singing), audio (chatting)
+//                                                         or nothing (idle: the hub has no use for either now;
+//                                                         only to a phone that listed it). Every connection
+//                                                         starts in pitch mode.
 //     hub -> phone {"t":"analyzer","name":A}            Which pitch analysis to run (see PitchAnalyzer), one the
 //                                                         phone listed. Every connection starts with Performous'.
 //     phone -> hub {"t":"state","mode":M,"muted":B,"analyzer":A}   Right after hello, and whenever any changes. A
@@ -72,8 +77,12 @@ constexpr std::int64_t kHubSilenceLimitUs = 3'000'000;
 constexpr std::int64_t kPhoneSilenceLimitUs = 4'000'000;
 
 /// What a phone sends while not muted.
-enum class SendMode { Pitch, Audio };
-char const* toString(SendMode mode);  ///< "pitch" / "audio", as on the wire
+enum class SendMode {
+	Pitch,  ///< The pitch it hears, for singing
+	Audio,  ///< Its microphone, for chatting
+	Idle,   ///< Nothing: the hub has no use for either now, so the app may turn the microphone off
+};
+char const* toString(SendMode mode);  ///< "pitch" / "audio" / "idle", as on the wire
 std::optional<SendMode> parseSendMode(std::string_view text);
 
 /// The pitch analysis a phone runs, which the hub chooses, so that a phone scores as the game's wired microphones do.

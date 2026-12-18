@@ -125,6 +125,9 @@ class Hub {
 	/// Replaces HubOptions::reservedColours, for phones that connect from now on.
 	void setReservedColours(std::vector<std::uint32_t> colours);
 	/// What the phone in slot (0-based) should send; kept for the slot, so a phone that connects later gets it too.
+	/// SendMode::Idle: nothing, while the game has no use for it; the phone may turn its microphone off, and take a
+	/// moment to turn it on again. A phone that does not know that mode (an older app) is
+	/// asked for pitch instead, never left sending its voice; latestPitch() returns nothing all the same.
 	void setMode(std::size_t slot, SendMode mode);
 	/// Mixes the audio of every phone in audio mode into out (overwritten): mono, kAudioRate. Silence while there is
 	/// none. Call from the audio output callback; safe from any one thread.

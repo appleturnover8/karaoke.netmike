@@ -99,6 +99,14 @@ fun AboutScreen(onBack: () -> Unit) {
                     Picture(AppIcons.VolumeUp, "Speakers")
                 }
                 Section(
+                    "Idle: between songs",
+                    "When the game needs neither, your phone sends nothing. The big button turns grey and says Idle. It " +
+                        "starts again by itself for the next song. An option turns the microphone off meanwhile.",
+                ) {
+                    Picture(AppIcons.Smartphone, "Your\nphone")
+                    Picture(AppIcons.Tv, "Karaoke\ngame")
+                }
+                Section(
                     "The game switches for you",
                     "You don't need to do anything: the game uses Pitch Mode for each song, and can use Voice Mode in " +
                         "between. Press Mute at any time to send nothing at all. Only you can unmute.",

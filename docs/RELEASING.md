@@ -52,38 +52,32 @@ To update a library, change both its submodule and its archive and hash in `NetM
    x * 10000 + y * 100 + z. The build stops if they do not agree.
 2. Say what is new in `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`, in at most 500 characters.
 3. Commit, and tag the commit `v<x.y.z>`.
-4. With the tag checked out, and nothing changed or added, run [`publish.sh`](../publish.sh):
+4. With the tag checked out on its branch, and nothing changed or added, run [`publish.sh`](../publish.sh):
 
        git submodule update --init --recursive
        ./publish.sh
 
-   It checks first that everything it needs is there (tools, libraries, the Android SDK and NDK, the release key,
-   a clean checkout of the tag), and lists what is missing without building anything. Then it builds everything
-   from scratch, makes the AppImages (with tools it downloads once, into `~/.cache/netmike-publish`, and checks
-   against their SHA-256), signs the app, and checks that the app is signed with the release key. The files, with
-   `SHA256SUMS` and the release's page (`README.md`), go to `build/publish/release-v<x.y.z>/`. The page and
-   `SHA256SUMS` also go to `releases/v<x.y.z>/`, and [`releases/README.md`](../releases/README.md) is brought up to
-   date.
+   It checks first that everything it needs is there, and lists what is missing without doing anything: tools,
+   libraries, the Android SDK and NDK, the release key, a clean checkout of the tag, and GitHub (`gh`, GitHub's
+   command line, logged in with `gh auth login`, with no release of this version there yet, and GitHub's branch
+   behind this one). Then it:
 
-   `./publish.sh --draft` tries all that on any checkout, into `build/publish/draft-v<x.y.z>/`, and changes nothing
-   in `releases/`.
-5. Commit the page, after the tag, and push both:
+   - builds everything from scratch, makes the AppImages (with tools it downloads once, into
+     `~/.cache/netmike-publish`, and checks against their SHA-256), signs the app, and checks that the app is signed
+     with the release key. The files, `SHA256SUMS` and the release's page (`README.md`) go to `dist/release-v<x.y.z>/`
+   - puts the page and `SHA256SUMS` in `releases/v<x.y.z>/`, brings [`releases/README.md`](../releases/README.md) up
+     to date, and commits them: "Release <x.y.z>"
+   - pushes the branch and the tag to GitHub
+   - uploads the files to a draft GitHub release, which only you see, with the page as its text
+   - downloads them again, and checks them against `SHA256SUMS`
+   - makes the release public
 
-       git add releases/
-       git commit -m "Release <x.y.z>"
-       git push && git push origin v<x.y.z>
+   If publishing stops (the network, say), `./publish.sh --publish-only` carries on from where it stopped, with the
+   files built already. `./publish.sh --trial` only builds, from any checkout, into `dist/trial-v<x.y.z>/`.
 
-6. Make the GitHub release, as a draft, with the files: `publish.sh` prints the whole command, which is
+F-Droid finds the new tag by itself, and takes the APK from the GitHub release.
 
-       gh release create v<x.y.z> --draft --verify-tag --title "Net Mike <x.y.z>" \
-           --notes-file releases/v<x.y.z>/README.md build/publish/release-v<x.y.z>/<each file>
-
-   ([`gh`](https://cli.github.com) is GitHub's command line; `gh auth login` once.) Or on the website: Releases,
-   Draft a new release, the tag, the page as the text, and the files.
-7. Look at the draft on GitHub, and publish it.
-
-`publish.sh` changes nothing in git or on GitHub; these last commands are left to you. F-Droid finds the new tag by
-itself, and takes the APK from the GitHub release.
+The builds are reproducible: the same source gives the same files, byte for byte, as long as the tools are the same.
 
 The AppImages need the glibc of the machine that built them, or newer: the release page says which. Build on the
 oldest distribution they should run on.

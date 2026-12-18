@@ -28,6 +28,8 @@ class DesktopPlatform : Platform {
     /** The login name */
     override val defaultName: String = System.getProperty("user.name")?.takeIf { it.isNotBlank() } ?: deviceName
 
+    override val themeColours: List<Long> = emptyList()
+
     override fun hasMicPermission() = true
     override fun requestMicPermission(onResult: (Boolean) -> Unit) = onResult(true)
 
@@ -55,9 +57,11 @@ class DesktopPlatform : Platform {
         code = prefs.get("code", ""),
         hub = prefs.get("hub", ""),
         nameChosen = prefs.getBoolean("nameChosen", false),
+        colourChosen = prefs.getBoolean("colourChosen", prefs.get("colour", null) != null),  // Saved by an older version: kept
         highBitrate = prefs.getBoolean("highBitrate", false),
         noiseSuppression = prefs.getBoolean("noiseSuppression", false),
         dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
+        micOffWhenIdle = prefs.getBoolean("micOffWhenIdle", false),
     )
 
     override fun saveSettings(settings: MikeSettings) {
@@ -66,9 +70,11 @@ class DesktopPlatform : Platform {
         prefs.put("code", settings.code)
         prefs.put("hub", settings.hub)
         prefs.putBoolean("nameChosen", settings.nameChosen)
+        prefs.putBoolean("colourChosen", settings.colourChosen)
         prefs.putBoolean("highBitrate", settings.highBitrate)
         prefs.putBoolean("noiseSuppression", settings.noiseSuppression)
         prefs.putBoolean("dimWhenSinging", settings.dimWhenSinging)
+        prefs.putBoolean("micOffWhenIdle", settings.micOffWhenIdle)
         prefs.flush()
     }
 }

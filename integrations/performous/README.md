@@ -5,7 +5,7 @@ through it ("How Performous does it").
 
 | File | What it does |
 |---|---|
-| `netmikes.hh`, `netmikes.cc` | Runs the hub as the `audio/net_mikes` setting says, gives each slot a microphone (an `Analyzer` fed by the hub), switches the phones between pitch (while someone sings) and voice (otherwise, played with the microphone pass-through), and gives the main menu its pairing code and QR code |
+| `netmikes.hh`, `netmikes.cc` | Runs the hub as the `audio/net_mikes` setting says, gives each slot a microphone (an `Analyzer` fed by the hub), switches the phones between pitch (while someone sings), voice (otherwise, played with the microphone pass-through) and idle (with the pass-through off, unless a song is only paused), and gives the main menu its pairing code and QR code |
 | `NetMikeGame.cmake` | Adds the above to the `performous` target as `ENABLE_NETMIKE` says (AUTO, ON or OFF) |
 
 These build only inside Performous, because they use its `Audio`, `Analyzer`, configuration and logging. They need

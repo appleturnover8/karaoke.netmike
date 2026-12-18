@@ -156,7 +156,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                         )
                         ColourPicker(settings.colour, assigned = ui.assignedColour, enabled = !ui.running) { colour ->
-                            controller.updateSettings { it.copy(colour = colour) }
+                            controller.updateSettings { it.copy(colour = colour, colourChosen = true) }
                         }
                         ConnectButton(
                             running = ui.running,
@@ -172,7 +172,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                         )
                         if (!ui.running && settings.code.isNotBlank()) ReconnectButton(settings.hub, onClick = controller::start)
                         ui.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        if (ui.mic.isNotEmpty()) PitchCard(ui, colourArgb(ui.assignedColour) ?: micColour(settings.colour)?.argb)
+                        if (ui.mic.isNotEmpty() || ui.state == "Streaming" && ui.mode == "idle") PitchCard(ui, colourArgb(ui.assignedColour) ?: micColour(settings.colour)?.argb)
                     }
                 }
             }
@@ -343,6 +343,7 @@ private fun MuteButton(ui: MikeUi, onClick: () -> Unit) {
     val (status, background) = when {
         ui.muted -> "Off" to Color(0xFFF9A825)  // Amber: the user's own choice
         ui.mode == "audio" -> "Sending Voice" to Color(0xFFC62828)
+        ui.mode == "idle" -> "Idle" to Color(0xFF546E7A)  // Grey: nothing is sent until the hub asks
         else -> "Sending Pitch Data" to Color(0xFF2E7D32)
     }
     Button(
@@ -378,8 +379,11 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Voice mode does no pitch analysis: it only tells talking from silence. "quiet" there, because the sound is
-                // sent all the same
+                // sent all the same. Idle: nothing is sent until the hub asks, and the microphone may
+                // be off until then
                 when {
+                    ui.mode == "idle" ->
+                        Text("waiting for a song", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ui.silent ->
                         Text(if (ui.mode == "audio") "quiet" else "silent", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ui.mode == "audio" ->
@@ -390,15 +394,16 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                 Spacer(Modifier.size(12.dp))
                 if (ui.freq > 0f) Text("${(ui.freq * 10).toInt() / 10.0} Hz", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                 Spacer(Modifier.weight(1f))
-                Text("Level ${if (ui.peakDb > -100f) "${ui.peakDb.toInt()} dB" else "–"}", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                val level = if (ui.peakDb > -100f) "${ui.peakDb.toInt()} dB" else "–"
+                Text(if (ui.mic.isEmpty()) "Microphone off" else "Level $level", style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
             // Input level: -60 dB .. 0 dB
-            LinearProgressIndicator(
+            if (ui.mic.isNotEmpty()) LinearProgressIndicator(
                 progress = { ((ui.peakDb + 60f) / 60f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            // Voice mode has no pitch to draw
-            if (ui.mode != "audio") PitchGraph(ui.pitchHistory, colour, Modifier.fillMaxWidth().height(120.dp))
+            // Only pitch mode has pitch to draw
+            if (ui.mode == "pitch") PitchGraph(ui.pitchHistory, colour, Modifier.fillMaxWidth().height(120.dp))
         }
     }
 }

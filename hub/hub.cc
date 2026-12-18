@@ -183,6 +183,7 @@ struct Hub::Impl {
 		// What the phone says it sends
 		std::optional<SendMode> phoneMode;
 		std::optional<PitchAnalyzer> phoneAnalyzer;
+		bool canIdle = false;  ///< Knows SendMode::Idle (it said so in hello; older phones do not)
 		bool muted = false;
 		bool stateKnown = false;  ///< The phone has said what it sends ("state")
 		std::shared_ptr<Backlog> backlog = std::make_shared<Backlog>();
@@ -719,7 +720,7 @@ struct Hub::Impl {
 		closeQuietly(c.ws);  // Signalling is done
 		log(title(c) + ": connected; signalling closed");
 		sendPing(c, nowUs());
-		if (slots[*c.slot].mode != SendMode::Pitch) sendMode(c);  // Phones start in pitch mode
+		if (modeFor(c) != SendMode::Pitch) sendMode(c);  // Phones start in pitch mode
 	}
 
 	void control(Connection& c, std::string const& text) {
@@ -755,6 +756,14 @@ struct Hub::Impl {
 			if (!canRun)
 				log(title(c) + ": this phone cannot run " + toString(opt.analyzer) + " (an older app?); it sends "
 				  + toString(*c.phoneAnalyzer) + "'s pitch", LogLevel::Info);
+			// Which modes it knows: older phones do not say, and know pitch and audio only
+			if (auto list = j.find("modes"); list != j.end() && list->is_array()) {
+				for (auto const& m: *list) if (m.is_string() && parseSendMode(m.get<std::string>()) == SendMode::Idle) c.canIdle = true;
+			}
+			if (slots[*c.slot].mode == SendMode::Idle) {
+				if (!c.canIdle) log(title(c) + ": this phone cannot idle (an older app?); it sends pitch instead");
+				else if (c.state == SlotState::Connected) sendMode(c);  // Else maybeConnected() does
+			}
 		} else if (type == "pong") {
 			auto pid = getInt(j, "id");
 			auto t2 = getInt(j, "t2");
@@ -794,7 +803,7 @@ struct Hub::Impl {
 				if (wasAudio) flushAudio(c);
 			}
 			if (changed) {
-				log(title(c) + ": phone is " + (c.muted ? std::string("muted") : std::string("sending ") + toString(*m))
+				log(title(c) + ": phone is " + (c.muted ? std::string("muted") : *m == SendMode::Idle ? std::string("idle") : std::string("sending ") + toString(*m))
 				  + (!c.muted && *m != slots[*c.slot].mode ? std::string(" (asked for ") + toString(slots[*c.slot].mode) + ")" : ""),
 				  mutedChanged ? LogLevel::Info : LogLevel::Detail);
 			}
@@ -806,13 +815,21 @@ struct Hub::Impl {
 		slots[slot].mode = mode;
 		log("Slot " + std::to_string(slot + 1) + ": asking for " + toString(mode));
 		if (mode != SendMode::Audio && slots[slot].conn) flushAudio(*slots[slot].conn);  // Not even what is queued
+		if (mode == SendMode::Idle) setLatest(slot, std::nullopt);
 		if (slots[slot].conn && slots[slot].conn->state == SlotState::Connected) sendMode(*slots[slot].conn);
+	}
+
+	/// What to ask this phone for: what its slot wants, but pitch instead of idle from a phone that does not know idle.
+	/// Such a phone would ignore the message, and go on sending its voice if that is what it was doing.
+	SendMode modeFor(Connection const& c) const {
+		SendMode const mode = slots[*c.slot].mode;
+		return mode == SendMode::Idle && !c.canIdle ? SendMode::Pitch : mode;
 	}
 
 	void sendMode(Connection& c) {
 		if (!c.control) return;
 		try {
-			c.control->send(json{{"t", "mode"}, {"mode", toString(slots[*c.slot].mode)}}.dump());
+			c.control->send(json{{"t", "mode"}, {"mode", toString(modeFor(c))}}.dump());
 		} catch (std::exception const& e) {
 			fail(c, std::string("mode change failed: ") + e.what(), kRetryUs);
 		}
@@ -957,7 +974,7 @@ struct Hub::Impl {
 			}
 			c.history.push_back(PitchPoint{hubUs, f.freq, f.stableDb});
 		}
-		if (!c.history.empty() && c.sendingPitch()) setLatest(*c.slot, c.history.back());
+		if (!c.history.empty() && c.sendingPitch() && slots[*c.slot].mode != SendMode::Idle) setLatest(*c.slot, c.history.back());
 		while (!c.history.empty() && (c.history.size() > kMaxHistory || c.history.front().hubUs < arrivalUs - kHistoryUs)) c.history.pop_front();
 	}
 

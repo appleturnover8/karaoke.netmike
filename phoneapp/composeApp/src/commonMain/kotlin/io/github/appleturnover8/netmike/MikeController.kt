@@ -28,7 +28,7 @@ data class MikeUi(
     val freq: Float = 0f,
     val stableDb: Float = -200f,
     val peakDb: Float = -200f,
-    /** What the hub asked for: "pitch" (singing) or "audio" (chatting) */
+    /** What the hub asked for: "pitch" (singing), "audio" (chatting) or "idle" (nothing, for now) */
     val mode: String = "pitch",
     /** Sending nothing. Kept across sessions: the user's choice, not the hub's. */
     val muted: Boolean = false,
@@ -41,8 +41,12 @@ data class MikeUi(
     /** The connection was lost, and the session waits for the same hub to connect again */
     val reconnecting: Boolean = false,
 ) {
-    /** Neither singing (pitch mode) nor talking (voice mode, which has no pitch analysis) */
-    val silent get() = if (mode == "audio") !chatting else freq <= 0f
+    /** Neither singing (pitch mode) nor talking (voice mode, which has no pitch analysis). Idle is always silent: nothing is sent */
+    val silent get() = when (mode) {
+        "audio" -> !chatting
+        "idle" -> true
+        else -> freq <= 0f
+    }
 }
 
 /**
@@ -57,6 +61,9 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     val ui: StateFlow<MikeUi> = _ui.asStateFlow()
 
     private val _settings = MutableStateFlow(platform.loadSettings().let {
+        // A colour the user never picked follows the device's theme
+        if (it.colourChosen) it else it.copy(colour = defaultColour(platform.themeColours))
+    }.let {
         // A name the user never edited follows the default; the device name was the default before the user's name
         // could be, so an untouched one moves on to it
         if (!it.nameChosen && (it.name.isBlank() || it.name == platform.deviceName)) it.copy(name = platform.defaultName) else it
@@ -66,6 +73,8 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     private var handle = 0L
     private var mic: MicSource? = null
     private var micSuppressesNoise = false
+    /** The hub was connected at the last poll, with the microphone on or (see [MikeSettings.micOffWhenIdle]) off */
+    private var connected = false
     private var lostAt: TimeMark? = null
     private var lastSound: TimeMark? = null
     private var lastTouch: TimeMark? = null
@@ -102,6 +111,9 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     fun setNoiseSuppression(on: Boolean) = saveOption { it.copy(noiseSuppression = on) }
 
     fun setDimWhenSinging(on: Boolean) = saveOption { it.copy(dimWhenSinging = on) }
+
+    /** While connected, [followConnection] turns the microphone off or on */
+    fun setMicOffWhenIdle(on: Boolean) = saveOption { it.copy(micOffWhenIdle = on) }
 
     /** The user touched the screen: light it for [TOUCH_LIGHTS], also while singing. */
     fun userActive() {
@@ -199,7 +211,8 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     }
 
     /**
-     * The microphone is on exactly while the hub is connected, and suppresses noise only in voice mode (it would spoil the
+     * The microphone is on exactly while the hub is connected (but off while the hub wants nothing, if the user
+     * chose [MikeSettings.micOffWhenIdle]), and suppresses noise only in voice mode (it would spoil the
      * pitch). Once the hub has gone, waits for it for a while, then ends the session.
      */
     private fun followConnection() {
@@ -207,12 +220,16 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         if (h == 0L) return
         val ui = _ui.value
         if (ui.state == "Streaming") {
+            connected = true
+            val idle = ui.mode == "idle" && _settings.value.micOffWhenIdle
             val suppressNoise = canSuppressNoise && _settings.value.noiseSuppression && ui.mode == "audio"
-            if (mic != null && micSuppressesNoise != suppressNoise) micOff()
-            if (mic == null) micOn(h, suppressNoise)
+            if (mic != null && idle) addLog("Microphone off: idle")
+            if (mic != null && (idle || micSuppressesNoise != suppressNoise)) micOff()
+            if (mic == null && !idle) micOn(h, suppressNoise)
             lostAt = null
             if (ui.reconnecting) _ui.update { it.copy(reconnecting = false) }
-        } else if (mic != null) {
+        } else if (connected) {
+            connected = false
             micOff()
             lostAt = TimeSource.Monotonic.markNow()
             _ui.update { it.copy(reconnecting = true, pitchHistory = emptyList()) }
@@ -269,6 +286,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         poller = null
         micOff()
         micRate = 0
+        connected = false
         lostAt = null
         lastSound = null
         dim(false)
@@ -289,14 +307,17 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         val text = NetMikeNative.statusText(h)
         val num = NetMikeNative.statusNumbers(h)
         val lines = NetMikeNative.drainLog(h)
-        val chatting = isTalking(num[4].toFloat())
+        // With the microphone off, the session still has the last it heard
+        val freq = if (mic == null) 0f else num[2].toFloat()
+        val peakDb = if (mic == null) -200f else num[4].toFloat()
+        val chatting = isTalking(peakDb)
         _ui.update {
             it.copy(
                 state = text[0], hub = text[1], assignedColour = text[2], error = text[3],
-                port = num[0].toInt(), slot = num[1].toInt(), freq = num[2].toFloat(), stableDb = num[3].toFloat(),
-                peakDb = num[4].toFloat(),
+                port = num[0].toInt(), slot = num[1].toInt(), freq = freq, stableDb = num[3].toFloat(),
+                peakDb = peakDb,
                 mode = text[4], muted = text[5] == "true", chatting = chatting,
-                pitchHistory = (it.pitchHistory + num[2].toFloat()).takeLast(HISTORY),
+                pitchHistory = (it.pitchHistory + freq).takeLast(HISTORY),
                 log = if (lines.isEmpty()) it.log else (it.log + lines).takeLast(LOG_LINES),
                 problem = null,
             )

@@ -19,6 +19,6 @@ Net Mike turns your phone or tablet into a microphone for your computer: for kar
 
 * Everything is encrypted, and only the computer whose code you scanned can connect.
 * It works on your local network only. There are no accounts, no ads and no tracking.
-* The microphone is on only while you are connected. The camera is used only to scan the QR code.
+* The microphone is on only while you are connected, and you can have it turned off between songs. The camera is used only to scan the QR code.
 
 Your phone and the computer must be on the same network. Keep the app on screen while you use it.

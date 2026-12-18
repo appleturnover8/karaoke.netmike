@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 appleturnover8
 package io.github.appleturnover8.netmike
 
+import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.roundToInt
 
@@ -15,7 +16,7 @@ val MIC_COLOURS: List<MicColour> by lazy {
     NetMikeNative.colours().toList().chunked(3).map { (id, label, rgb) -> MicColour(id, label, 0xFF000000 or rgb.toLong(16)) }
 }
 
-/** The colour a new install asks for */
+/** The colour a new install asks for, if the device's theme suggests none (see [defaultColour]) */
 const val DEFAULT_COLOUR = "blue"
 
 /** The offered colour with this id ("darkslategray"), if there is one. */
@@ -23,6 +24,32 @@ fun micColour(id: String): MicColour? = MIC_COLOURS.firstOrNull { it.id == id }
 
 /** What to send the hub for the colour with this id: its "#rrggbb" (the default's for an unknown id). */
 fun colourToSend(id: String): String = (micColour(id) ?: micColour(DEFAULT_COLOUR))?.hex ?: "#0000ff"
+
+/**
+ * The id of the colour to start with, from the device's own [themeColours] (the first that is not a grey): theme colours
+ * are dull, and players' colours must stand out on the game's screen, so it is the bright colour offered that is nearest
+ * in hue. [DEFAULT_COLOUR] if there is no such theme colour.
+ */
+fun defaultColour(themeColours: List<Long>): String {
+    val hue = themeColours.map { HueOf(it) }.firstOrNull { it.chroma >= 32 }?.degrees ?: return DEFAULT_COLOUR
+    return MIC_COLOURS.filter { c -> HueOf(c.argb).let { it.brightest >= 224 && it.chroma >= 0.8 * it.brightest } }
+        .minByOrNull { c -> abs(HueOf(c.argb).degrees - hue).let { minOf(it, 360 - it) } }?.id ?: DEFAULT_COLOUR
+}
+
+/** The hue of an ARGB colour in [degrees] (0: red, 120: green, 240: blue), and how far it is from grey: [chroma], 0 to 255. */
+private class HueOf(argb: Long) {
+    private val r = (argb shr 16 and 255).toInt()
+    private val g = (argb shr 8 and 255).toInt()
+    private val b = (argb and 255).toInt()
+    val brightest = maxOf(r, g, b)
+    val chroma = brightest - minOf(r, g, b)
+    val degrees = 60.0 * when {
+        chroma == 0 -> 0.0
+        brightest == r -> ((g - b).toDouble() / chroma).mod(6.0)
+        brightest == g -> (b - r).toDouble() / chroma + 2
+        else -> (r - g).toDouble() / chroma + 4
+    }
+}
 
 /** "#rrggbb" (either case) as an opaque ARGB value, or null if [hex] is not that. */
 fun colourArgb(hex: String): Long? {
@@ -46,7 +73,7 @@ fun noteName(freq: Float): String {
     val n = midi.roundToInt()
     val cents = ((midi - n) * 100).roundToInt()
     val sign = if (cents >= 0) "+" else "−"
-    return "${NOTE_NAMES[((n % 12) + 12) % 12]}${n / 12 - 1} $sign${kotlin.math.abs(cents)}¢"
+    return "${NOTE_NAMES[((n % 12) + 12) % 12]}${n / 12 - 1} $sign${abs(cents)}¢"
 }
 
 /** Groups a pairing code for reading: XXXX-XXXX-... */

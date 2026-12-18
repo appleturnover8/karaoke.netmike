@@ -4,6 +4,7 @@ package io.github.appleturnover8.netmike
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.WallpaperManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -46,6 +47,19 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
      * (it returned nothing usable on a Galaxy Tab S7+), and the owner's "Me" contact card would need READ_CONTACTS.
      */
     override val defaultName: String = deviceName
+
+    /** Android 12 and later: the theme's accent colour. Android 8.1 to 11, which have none: the wallpaper's main colours. */
+    override val themeColours: List<Long>
+        get() = when {
+            Build.VERSION.SDK_INT >= 31 -> listOf(activity.getColor(android.R.color.system_accent1_500))
+            Build.VERSION.SDK_INT >= 27 -> try {
+                activity.getSystemService(WallpaperManager::class.java)?.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+                    ?.let { listOfNotNull(it.primaryColor, it.secondaryColor, it.tertiaryColor).map { c -> c.toArgb() } }.orEmpty()
+            } catch (_: RuntimeException) {
+                emptyList()  // Whatever a device's own wallpaper service does: not worth failing to start for
+            }
+            else -> emptyList()
+        }.map { it.toLong() and 0xFFFFFFFF }
 
     override fun hasMicPermission() =
         activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -149,17 +163,21 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         code = prefs.getString("code", "") ?: "",
         hub = prefs.getString("hub", "") ?: "",
         nameChosen = prefs.getBoolean("nameChosen", false),
+        colourChosen = prefs.getBoolean("colourChosen", prefs.contains("colour")),  // Saved by an older version: kept
         highBitrate = prefs.getBoolean("highBitrate", false),
         noiseSuppression = prefs.getBoolean("noiseSuppression", false),
         dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
+        micOffWhenIdle = prefs.getBoolean("micOffWhenIdle", false),
     )
 
     override fun saveSettings(settings: MikeSettings) {
         prefs.edit().putString("name", settings.name).putString("colour", settings.colour)
             .putString("code", settings.code).putString("hub", settings.hub)
-            .putBoolean("nameChosen", settings.nameChosen).putBoolean("highBitrate", settings.highBitrate)
+            .putBoolean("nameChosen", settings.nameChosen).putBoolean("colourChosen", settings.colourChosen)
+            .putBoolean("highBitrate", settings.highBitrate)
             .putBoolean("noiseSuppression", settings.noiseSuppression)
-            .putBoolean("dimWhenSinging", settings.dimWhenSinging).apply()
+            .putBoolean("dimWhenSinging", settings.dimWhenSinging)
+            .putBoolean("micOffWhenIdle", settings.micOffWhenIdle).apply()
     }
 
     private companion object {

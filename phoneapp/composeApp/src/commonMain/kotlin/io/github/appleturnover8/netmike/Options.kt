@@ -58,6 +58,14 @@ fun OptionsScreen(settings: MikeSettings, controller: MikeController, onBack: ()
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp),
                 )
+                Heading("Between Songs")
+                Option(
+                    "Turn Microphone Off When Idle",
+                    "While the game needs neither your singing nor your voice. The microphone takes a moment to come back for the " +
+                        "next song. Off: it stays on, but nothing is sent.",
+                    settings.micOffWhenIdle,
+                    onChange = controller::setMicOffWhenIdle,
+                )
                 Heading("Screen")
                 Option(
                     "Dim Screen When Singing",

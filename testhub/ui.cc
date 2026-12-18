@@ -31,7 +31,7 @@ namespace {
 	constexpr int kBoxHeight = 9;              // Border, two info lines, five graph rows, border
 	constexpr int kGraphRows = kBoxHeight - 4;
 	constexpr std::int64_t kColumnUs = 30'000;  // Time covered by one graph column
-	constexpr int kPairMenu = 1, kPairMenuHot = 2, kPairDim = 3, kPairPitch = 4, kPairAudio = 5, kPairMuted = 6, kPairTheirs = 7, kPairColourBase = 10;
+	constexpr int kPairMenu = 1, kPairMenuHot = 2, kPairDim = 3, kPairPitch = 4, kPairAudio = 5, kPairMuted = 6, kPairTheirs = 7, kPairIdle = 8, kPairColourBase = 10;
 
 	struct Menu {
 		char const* title;
@@ -39,13 +39,13 @@ namespace {
 		int x = 0;  // Column of the title, filled in when drawn
 	};
 
-	enum class Action { None, Exit, AddRemove, PairingQr, ScanNow, AllPitch, AllAudio, Speakers, Piano };
+	enum class Action { None, Exit, AddRemove, PairingQr, ScanNow, AllPitch, AllAudio, AllIdle, Speakers, Piano };
 	constexpr std::int64_t kNoticeUs = 8'000'000;  // How long a notice replaces the status bar
 
 	struct State {
 		bool utf8 = false;
 		std::vector<Menu> menus{{"File", {"Exit"}}, {"Microphones", {"Add/Remove", "Pairing QR code", "Scan network now"}},
-		  {"Audio", {"Everyone: Pitch Data", "Everyone: Voice", "Speakers on/off", "Piano on/off"}}};
+		  {"Audio", {"Everyone: Pitch Data", "Everyone: Voice", "Everyone: Idle", "Speakers on/off", "Piano on/off"}}};
 		int openMenu = -1;
 		int item = 0;
 		bool dialog = false;
@@ -58,7 +58,12 @@ namespace {
 	};
 
 	/// A mode as the phone app and these buttons name it
-	char const* modeName(SendMode mode) { return mode == SendMode::Audio ? "Voice" : "Pitch Data"; }
+	char const* modeName(SendMode mode) {
+		return mode == SendMode::Audio ? "Voice" : mode == SendMode::Idle ? "Idle" : "Pitch Data";
+	}
+	int modePair(SendMode mode) {
+		return mode == SendMode::Audio ? kPairAudio : mode == SendMode::Idle ? kPairIdle : kPairPitch;
+	}
 
 	// ---- Text helpers ----
 
@@ -137,6 +142,7 @@ namespace {
 		init_pair(kPairAudio, COLOR_WHITE, COLOR_RED);
 		init_pair(kPairMuted, COLOR_BLACK, COLOR_YELLOW);
 		init_pair(kPairTheirs, COLOR_YELLOW, -1);
+		init_pair(kPairIdle, COLOR_BLACK, COLOR_WHITE);
 	}
 
 	/// The terminal colour nearest to 0xRRGGBB: from xterm's 256 (its colour cube and grey ramp), or from the 8 basic
@@ -254,17 +260,20 @@ namespace {
 		int tagPair = 0;
 		if (slot.state == SlotState::Connected && slot.sending) {
 			if (slot.muted) { tag = " Off (muted) "; tagPair = kPairMuted; }
-			else { tag = std::string(" Sending ") + modeName(*slot.sending) + " "; tagPair = *slot.sending == SendMode::Audio ? kPairAudio : kPairPitch; }
+			else {
+				tag = *slot.sending == SendMode::Idle ? std::string(" Idle ") : std::string(" Sending ") + modeName(*slot.sending) + " ";
+				tagPair = modePair(*slot.sending);
+			}
 			if (!slot.muted && *slot.sending != slot.requested) tag += std::string("-> ") + modeName(slot.requested) + " ";
 		}
 		// Mode buttons at the right of the border; the one asked for is lit
 		int bx = w - 2;
-		for (SendMode mode: {SendMode::Audio, SendMode::Pitch}) {
+		for (SendMode mode: {SendMode::Idle, SendMode::Audio, SendMode::Pitch}) {
 			std::string label = std::string("[ ") + modeName(mode) + " ]";
 			bx -= textCols(label);
 			if (bx < 2 + textCols(title) + textCols(tag) + 2) break;  // No room
 			bool lit = slot.requested == mode;
-			int p = lit ? (mode == SendMode::Audio ? kPairAudio : kPairPitch) : kPairMenu;
+			int p = lit ? modePair(mode) : kPairMenu;
 			attron(COLOR_PAIR(p));
 			put(y, bx, label, textCols(label));
 			attroff(COLOR_PAIR(p));
@@ -318,7 +327,7 @@ namespace {
 		if (audioMode) {
 			pitch = (slot.audioDb ? fmt("%.0f dB", *slot.audioDb) : std::string("silent"))
 			  + "  packets " + std::to_string(slot.audioPackets) + ", lost " + std::to_string(slot.audioLost);
-		} else if (slot.last) {
+		} else if (slot.last && slot.sending != SendMode::Idle) {
 			pitch = slot.last->freq > 0.0f
 			  ? noteName(slot.last->freq) + "  " + fmt("%.1f Hz", slot.last->freq) + "  " + fmt("%.1f dB", slot.last->stableDb)
 			  : "no tone";
@@ -466,6 +475,7 @@ namespace {
 		if (item == "Scan network now") return Action::ScanNow;
 		if (item == "Everyone: Pitch Data") return Action::AllPitch;
 		if (item == "Everyone: Voice") return Action::AllAudio;
+		if (item == "Everyone: Idle") return Action::AllIdle;
 		if (item == "Speakers on/off") return Action::Speakers;
 		if (item == "Piano on/off") return Action::Piano;
 		return Action::None;
@@ -476,10 +486,11 @@ namespace {
 		st.item = 0;
 	}
 
-	/// Switches a slot between pitch and audio
+	/// Switches a slot from pitch to audio, to idle, and back to pitch
 	void toggleMode(Hub& hub, HubView const& v, std::size_t index) {
 		if (index >= v.slots.size()) return;
-		hub.setMode(index, v.slots[index].requested == SendMode::Audio ? SendMode::Pitch : SendMode::Audio);
+		SendMode const now = v.slots[index].requested;
+		hub.setMode(index, now == SendMode::Pitch ? SendMode::Audio : now == SendMode::Audio ? SendMode::Idle : SendMode::Pitch);
 	}
 
 	Action handleMouse(State& st, Hub& hub, HubView const& v) {
@@ -608,8 +619,9 @@ int runUi(Hub& hub, std::string const& logPath, std::function<std::string()> con
 			st.notice = "Scanning the network for Net Mikes (fallback for when mDNS finds none); see " + logPath;
 			st.noticeUntilUs = nowUs() + kNoticeUs;
 		}
-		if (a == Action::AllPitch || a == Action::AllAudio) {
-			for (std::size_t i = 0; i < v.slotCount; ++i) hub.setMode(i, a == Action::AllAudio ? SendMode::Audio : SendMode::Pitch);
+		if (a == Action::AllPitch || a == Action::AllAudio || a == Action::AllIdle) {
+			SendMode const mode = a == Action::AllAudio ? SendMode::Audio : a == Action::AllIdle ? SendMode::Idle : SendMode::Pitch;
+			for (std::size_t i = 0; i < v.slotCount; ++i) hub.setMode(i, mode);
 		}
 		if (a == Action::Speakers) {
 			audio.setEnabled(!audio.enabled());

@@ -51,6 +51,7 @@ fun main(args: Array<String>) {
                         name = options["--name"] ?: s.name,
                         nameChosen = s.nameChosen || options["--name"] != null,
                         colour = colour ?: s.colour,
+                        colourChosen = s.colourChosen || colour != null,
                     )
                 }
             }

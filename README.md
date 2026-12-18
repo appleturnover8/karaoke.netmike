@@ -18,7 +18,7 @@ the same pitch analysis the game uses for its wired microphones, so phones and w
 whichever the game asks for.
 
 Between songs the game can switch a Net Mike to audio, for chatting: the phone then sends its microphone as Opus
-instead of pitch, and the game plays it. The phone always shows what it is sending, and has a Mute button that only
+instead of pitch, and the game plays it. Or it can ask the phone to idle, and send nothing. The phone always shows what it is sending, and has a Mute button that only
 its user controls.
 
 Net Mike was written for Performous, and any karaoke game can use it: link the hub library (C++), call it
@@ -35,7 +35,8 @@ through its C API from another language, or implement the documented protocol yo
   Clocks are synchronised, so the game knows when each note was sung.
 - **The game's own pitch analysis.** The phone runs the analysis the game asks for, so it scores as the game's wired
   microphones do: Performous' (the default), UltraStar Deluxe's or Vocaluxe's.
-- **Voice between songs.** The game can ask a phone for its audio (Opus, 48 kHz), to talk through the speakers.
+- **Voice between songs.** The game can ask a phone for its audio (Opus, 48 kHz), to talk through the speakers,
+  or for nothing at all until the next song.
 - **Player names and colours.** Each singer picks a name and a colour. If the colour looks too like another
   microphone's, the game gives the nearest one that does not, and the phone shows it.
 - **Secure by default.** See below.
