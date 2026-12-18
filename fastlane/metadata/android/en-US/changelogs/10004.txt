@@ -1,0 +1,3 @@
+* New Idle state: when the game needs neither your singing nor your voice, such as at its menu, your phone sends nothing until the next song. The game must support this too.
+* New option: Turn Microphone Off When Idle.
+* Your player colour now starts as a bright colour that suits your phone's theme or wallpaper, instead of always blue. You can still pick your own, and a colour you already have is kept.
