@@ -150,6 +150,7 @@ target_link_libraries(mygame PRIVATE netmike::hub)
 | `NETMIKE_BUILD_CAPI` | ON on its own, OFF as a subproject | Build `libnetmike`, the hub as a shared library with a C API (`netmike::c`, see [14](#14-c-api)) |
 | `NETMIKE_BUILD_DAEMON` | ON on its own on Linux, else OFF | Build `netmiked`, the Net Mike Daemon ([daemon/README.md](../daemon/README.md)). Left out, with a warning, if PipeWire's development files are missing. It runs only where PipeWire is the sound server |
 | `NETMIKE_BUILD_PHONE` | ON on its own, OFF as a subproject | Build the phone side's libraries too (`netmike::phone` and its pitch analyses: `performous_analyzer`, `usdx_pitch`, `vocaluxe_pitch`) |
+| `NETMIKE_BUILD_TESTS` | ON on its own, OFF as a subproject | Build the automatic tests ([10.5](#105-automatic-tests)). Needs `NETMIKE_BUILD_PHONE` |
 
 ### Built on its own
 
@@ -1098,7 +1099,17 @@ in the terminal. It is the quickest way to try a phone with another game's pitch
    off (your hub should see the connection end; the phone gives up after 3 s without pings), and muting.
 5. Use the test vectors in [8.15](#815-test-vectors) for the MACs and packet formats.
 
-### 10.5 Troubleshooting
+### 10.5 Automatic tests
+
+`tests/` runs a real hub against a real phone session on one computer, with a synthesised voice: no phone, microphone or
+mDNS needed, only a network interface that is up. It is built with the rest (`-DNETMIKE_BUILD_TESTS=OFF` leaves it out):
+
+    ctest --test-dir build --output-on-failure
+
+`send_modes_test` changes between pitch, audio and idle mode and checks what the phone sends and what the game gets,
+that an idle phone stays connected, and that a phone which does not know idle mode is asked for pitch.
+
+### 10.6 Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|

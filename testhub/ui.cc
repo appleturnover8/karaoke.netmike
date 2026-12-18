@@ -428,7 +428,7 @@ namespace {
 		std::string s = v.slotCount == 0
 		  ? " Not accepting Net Mikes"
 		  : " Accepting " + std::to_string(v.slotCount) + " Net Mike" + (v.slotCount == 1 ? "" : "s");
-		if (v.slotCount > 0) s += " | 1-" + std::to_string(std::min<std::size_t>(v.slotCount, 9)) + ": Pitch Data/Voice";
+		if (v.slotCount > 0) s += " | 1-" + std::to_string(std::min<std::size_t>(v.slotCount, 9)) + ": Pitch Data/Voice/Idle";
 		s += audio.ok() ? (audio.enabled() ? " | speakers on" : " | SPEAKERS OFF") : " | no audio output";
 		s += piano.enabled() ? ", piano on" : ", piano off";
 		s += " | pairing code " + v.pairingCode + " | " + v.discovery + ", " + std::to_string(v.peersKnown) + " found | log " + logPath + " | F10 menu";

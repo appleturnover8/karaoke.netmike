@@ -143,6 +143,7 @@ program. The C API covers singing; voice between songs is only in the C++ one so
 | [`common/`](common) | The wire protocol, mDNS discovery, and the phone side of a connection |
 | [`daemon/`](daemon) | `netmiked`, the Net Mike Daemon, a Microphone Receiver: phones as microphones for every application, through PipeWire (Linux) |
 | [`testhub/`](testhub) | `testhub`, a console test hub with a live monitor, for trying phones without a game |
+| [`tests/`](tests) | Automatic tests, for `ctest`: a real hub and phone session on one computer, in every mode |
 | [`examples/`](examples) | `minimal_hub`, the smallest useful hub (about 100 lines), and `minimal_hub_c`, the same through the C API |
 | [`phoneapp/`](phoneapp) | The phone app: Kotlin Multiplatform with Compose |
 | [`analyzer/`](analyzer) | The pitch analyses the phone runs: [Performous'](analyzer/performous), and, when the game asks for it, [UltraStar Deluxe's](analyzer/usdx) (ported to C++) or [Vocaluxe's](analyzer/vocaluxe) (Vocaluxe's own code) |

@@ -37,6 +37,7 @@ option(NETMIKE_BUILD_DAEMON "Build netmiked, the Net Mike Daemon (Linux; needs P
 # The phone side's libraries are only linked by the phone app, which builds them itself; building them here too
 # checks that they compile.
 option(NETMIKE_BUILD_PHONE "Build the phone side's libraries (netmike::phone and its pitch analyses)" ${PROJECT_IS_TOP_LEVEL})
+option(NETMIKE_BUILD_TESTS "Build the automatic tests (tests/), for ctest; needs NETMIKE_BUILD_PHONE" ${PROJECT_IS_TOP_LEVEL})
 set(NETMIKE_BUILD_HUB ON)
 
 include(cmake/NetMikeDeps.cmake)
@@ -53,4 +54,8 @@ if(NETMIKE_BUILD_EXAMPLES)
 endif()
 if(NETMIKE_BUILD_DAEMON)
 	add_subdirectory(daemon)
+endif()
+if(NETMIKE_BUILD_TESTS AND NETMIKE_BUILD_PHONE)
+	enable_testing()
+	add_subdirectory(tests)
 endif()
