@@ -49,6 +49,7 @@ namespace {
 		                                 ///< again does not make every phone scan a new code.
 		std::string hubName;
 		std::vector<std::uint32_t> reserved;  ///< What the hub was last told the other microphones show
+		std::vector<std::string> colours;     ///< Hub::slotColour() of each slot, when the microphones last got theirs
 		std::optional<std::size_t> announced;  ///< The number of network players last logged as accepted
 		std::optional<SendMode> mode;    ///< What the phones were last asked to send
 		std::size_t modeSlots = 0;       ///< To how many slots
@@ -170,8 +171,9 @@ namespace {
 
 	/// Puts the remote microphones at the end of the analyzers, one per slot, named after their colour as "#rrggbb":
 	/// a connected phone's own (the hub has kept it apart from the other microphones' colours), else a grey that no
-	/// other microphone looks like. A microphone's colour cannot change, so changing one replaces them all; that is
-	/// safe here, in the main menu. colours: each slot's phone's, or none while it has no phone.
+	/// other microphone looks like. If there are as many as before, only their names change, which is safe on any screen;
+	/// else they are all replaced, which is only safe in the main menu. colours: each slot's phone's, or none while it
+	/// has no phone.
 	void syncAnalyzers(Audio& audio, std::vector<std::optional<std::uint32_t>> colours) {
 		auto& analyzers = audio.analyzers();
 		std::vector<std::string> current;
@@ -185,14 +187,34 @@ namespace {
 		}
 		if (ids == current) return;
 		// Ours are always the last: hardware microphones are only created when the audio system starts
-		while (!analyzers.empty() && analyzers.back().isRemote()) analyzers.pop_back();
-		for (std::size_t slot = 0; slot < ids.size(); ++slot) {
-			analyzers.emplace_back(kUnusedRate, ids[slot]);
-			analyzers.back().setRemoteSource(remoteSource(slot));
+		if (ids.size() == current.size()) {
+			std::size_t const first = analyzers.size() - ids.size();
+			for (std::size_t slot = 0; slot < ids.size(); ++slot) analyzers[first + slot].setId(ids[slot]);
+		} else {
+			while (!analyzers.empty() && analyzers.back().isRemote()) analyzers.pop_back();
+			for (std::size_t slot = 0; slot < ids.size(); ++slot) {
+				analyzers.emplace_back(kUnusedRate, ids[slot]);
+				analyzers.back().setRemoteSource(remoteSource(slot));
+			}
 		}
 		std::string list;
 		for (auto const& id: ids) list += (list.empty() ? "" : ", ") + id;
 		SpdLogger::info(LogSystem::AUDIO, "Net Mike: {} microphone(s){}{}", ids.size(), list.empty() ? "" : ": ", list);
+	}
+
+	/// Hub::slotColour() of each slot
+	std::vector<std::string> slotColours(Hub const& hub, std::size_t slots) {
+		std::vector<std::string> colours;
+		for (std::size_t slot = 0; slot < slots; ++slot) colours.push_back(hub.slotColour(slot));
+		return colours;
+	}
+
+	/// Gives the microphones the colours the hub gave the phones (see syncAnalyzers).
+	void showColours(Audio& audio, State& s, std::vector<std::string> slotColours) {
+		std::vector<std::optional<std::uint32_t>> colours;
+		for (auto const& colour: slotColours) colours.push_back(parseColour(colour));
+		syncAnalyzers(audio, std::move(colours));
+		s.colours = std::move(slotColours);
 	}
 }
 
@@ -258,10 +280,20 @@ void updateMicrophones(Audio& audio) {
 		hub->setSlotCount(count);
 		s.slots = count;
 	}
-	std::vector<std::optional<std::uint32_t>> colours;
-	for (std::size_t slot = 0; slot < count; ++slot) colours.push_back(parseColour(hub->slotColour(slot)));
-	syncAnalyzers(audio, std::move(colours));
+	showColours(audio, s, slotColours(*hub, count));
 	announce(s, count);
+}
+
+void updateColours(Audio& audio) {
+	State& s = state();
+	if (!s.running || audio.isSinging()) return;
+	auto colours = slotColours(*currentHub(), s.slots);
+	if (colours == s.colours) return;
+	// After an audio restart ours are missing until the main menu: it adds them, in the right colours
+	auto const& analyzers = audio.analyzers();
+	auto const ours = std::count_if(analyzers.begin(), analyzers.end(), [](Analyzer const& a) { return a.isRemote(); });
+	if (static_cast<std::size_t>(ours) != s.slots) return;
+	showColours(audio, s, std::move(colours));
 }
 
 void updateSendMode(Audio& audio) {

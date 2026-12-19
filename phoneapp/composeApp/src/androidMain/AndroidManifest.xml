@@ -18,9 +18,12 @@
 
     <application>
         <!-- configChanges: rotating must not recreate the activity, which would drop the connection -->
+        <!-- singleTask: never two copies of it. Android can otherwise start a second over the first (opened from the
+             installer, then from the launcher), and both would stream this phone's microphone, as two players -->
         <activity
             android:name="io.github.appleturnover8.netmike.MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
             <intent-filter>

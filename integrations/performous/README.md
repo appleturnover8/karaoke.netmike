@@ -10,7 +10,7 @@ through it ("How Performous does it").
 
 These build only inside Performous, because they use its `Audio`, `Analyzer`, configuration and logging. They need
 Performous' branch `phone-microphone`, which has what they use from it: remote microphones
-(`Analyzer::setRemoteSource()`), `Audio::setSinging()` and `Audio::isSinging()`, and `Audio::setPassThroughSource()`.
+(`Analyzer::setRemoteSource()`, `Analyzer::setId()`), `Audio::setSinging()` and `Audio::isSinging()`, and `Audio::setPassThroughSource()`.
 
 That branch has this repository as the submodule `3rdparty/netmike`, and includes these files from there:
 
@@ -22,11 +22,11 @@ include("${NETMIKE_SOURCE_DIR}/integrations/performous/NetMikeGame.cmake")
 `NETMIKE_SOURCE_DIR` is the submodule unless set: `-DNETMIKE_SOURCE_DIR=/path/to/karaoke.netmike` builds
 Performous with another checkout, for working on both at once.
 
-Performous then calls into it from four places:
+Performous then calls into it from five places:
 
 | Where | Call |
 |---|---|
 | `game/screen_intro.cc`, every frame the main menu is shown | `netmike::updateMicrophones(m_audio)` |
 | `game/screen_intro.cc`, drawing the main menu's notices | `netmike::menuNotice()`: the pairing code and the `netmike://pair?...` URI for the QR code |
-| `game/main.cc`, every frame, after any screen change | `netmike::updateSendMode(audio)` |
+| `game/main.cc`, every frame, after any screen change | `netmike::updateColours(audio)`, then `netmike::updateSendMode(audio)` |
 | `game/main.cc`, at exit | `netmike::shutdownHub()` |

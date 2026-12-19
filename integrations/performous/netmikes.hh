@@ -23,6 +23,11 @@ namespace netmike {
 /// nothing has changed: call it every frame while the main menu is shown.
 void updateMicrophones(Audio& audio);
 
+/// Shows each microphone in its phone's colour when a phone has joined, left or changed colour; grey without a phone.
+/// Not while someone sings (Audio::isSinging()): that waits until the song is over. Never adds or removes
+/// microphones. Cheap when nothing has changed: call it every frame, on every screen, after any screen change.
+void updateColours(Audio& audio);
+
 /// Asks the phones for pitch while someone sings (Audio::isSinging(), and not paused), else for their voice if
 /// audio/pass-through is on: the voice is then played with the wired microphones (Audio::setPassThroughSource()). Else
 /// asks them to idle: nothing would use what they send. But not while a song is only paused: they may turn their

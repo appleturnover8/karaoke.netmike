@@ -521,12 +521,13 @@ other microphone looks like.
 
 ## 7. How Performous does it
 
-`integrations/performous/netmikes.cc` (about 300 lines) is Performous' whole integration. It adds four functions
-to the game, called from four places:
+`integrations/performous/netmikes.cc` (about 300 lines) is Performous' whole integration. It adds five functions
+to the game, called from five places:
 
 | Function | Called from | What it does |
 |---|---|---|
 | `updateMicrophones(Audio&)` | The main menu, every frame | Starts, resizes or stops the hub to match the setting, and keeps one microphone per slot |
+| `updateColours(Audio&)` | The main loop, every frame, after any screen change | Shows each microphone in its phone's colour, except while someone sings |
 | `updateSendMode(Audio&)` | The main loop, every frame, after any screen change | Asks the phones for pitch while someone sings, else for their voice, or nothing |
 | `menuNotice()` | The main menu, when drawing | The pairing code and URI, while the hub accepts phones |
 | `shutdownHub()` | `main()`, at exit | Stops the hub, then `rtc::Cleanup()` |
@@ -569,9 +570,10 @@ source, `process()` calls the source instead of analysing audio, and reports its
 `freq`, level `stableDb`). From there on, Performous scores the phone exactly like a wired microphone.
 
 The microphone's name is its colour as `#rrggbb`: the phone's colour once it has said hello (from `slotColour()`),
-else a grey that looks like no other microphone (`distinctColour(0x808080, ...)`). A Performous microphone's colour
-cannot change, so when a phone connects or leaves, `syncAnalyzers()` replaces the Net Mike microphones with new ones
-in the new colours.
+else a grey that looks like no other microphone (`distinctColour(0x808080, ...)`). When a phone
+connects, leaves or comes back with another colour, `updateColours()` renames the microphones on whatever screen is
+shown (`Analyzer::setId()`), but not while someone sings: each singer keeps the colour the song started with, and the
+change shows once the song is over. Only a change in the number of slots replaces the microphones, in the main menu.
 
 **The main menu.** While the hub accepts phones, the main menu shows "Net Microphones Active", the formatted code
 under it in a smaller font, and the QR code of the pairing URI beside it. When the webserver is on as well, the two
