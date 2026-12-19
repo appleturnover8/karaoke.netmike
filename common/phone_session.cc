@@ -64,6 +64,8 @@ namespace {
 		}
 	};
 
+	constexpr float kNoMinLevelDb = -200.0f;  // setMinLevel() off
+	constexpr double kFadeDb = 6.0;  // How far below setMinLevel() a note that has begun may fade
 	constexpr int kBitrate = 32000, kHighBitrate = 96000;  // Of the voice, bit/s
 	struct OpusEncoderDeleter { void operator()(OpusEncoder* e) const { opus_encoder_destroy(e); } };
 
@@ -157,6 +159,7 @@ struct PhoneSession::Impl {
 	std::atomic<SendMode> mode{SendMode::Pitch};
 	std::atomic<bool> muted{false};
 	std::atomic<bool> highBitrate{false};
+	std::atomic<float> minLevelDb{kNoMinLevelDb};  // See setMinLevel()
 	std::atomic<PitchAnalyzer> analyzerKind{PitchAnalyzer::Performous};  // Which pitch analysis the hub asked for
 	/// When the hub last pinged; written by libdatachannel's thread, read by the worker's tick
 	std::atomic<std::int64_t> lastPingUs{0};
@@ -185,6 +188,8 @@ struct PhoneSession::Impl {
 	std::size_t hop;               // Samples per pitch frame (10 ms)
 	std::size_t inHop = 0;         // Samples fed since the last frame
 	std::deque<PitchFrame> recent;
+	float hopPeak = 0.0f, lastHopPeak = 0.0f;  // The loudest sample since the last frame, and in the frame before
+	float noteFreq = 0.0f;         // The newest tone that was loud enough, while it lasts; 0 = none
 	std::uint32_t seq = 0;
 	std::unique_ptr<OpusEncoder, OpusEncoderDeleter> encoder;
 	Resampler resampler;
@@ -598,6 +603,7 @@ struct PhoneSession::Impl {
 			if (now == SendMode::Audio && !muted) feedAudio(samples, count, lastSampleUs);
 			else audioFill = 0;  // Drop a partial frame: the next one starts fresh
 			recent.clear();  // Back in pitch mode, the first packet must not repeat frames from before
+			noteFreq = hopPeak = lastHopPeak = 0.0f;
 			inHop = 0;
 			measureLevel(samples, count);
 		} else {
@@ -616,6 +622,7 @@ struct PhoneSession::Impl {
 		std::lock_guard<std::mutex> l(statusMutex);
 		st.freq = 0.0f;
 		st.stableDb = -200.0f;
+		st.tooQuiet = false;
 		st.peakDb = static_cast<float>(std::max(db, -200.0));
 	}
 
@@ -662,6 +669,7 @@ struct PhoneSession::Impl {
 			analyzer.input(samples + i, samples + i + n);
 			usdxPitch.input(samples + i, n);
 			if (analyzerKind.load() == PitchAnalyzer::Vocaluxe) vocaluxePitch.input(samples + i, n);
+			for (std::size_t k = i; k < i + n; ++k) hopPeak = std::max(hopPeak, std::abs(samples[k]));
 			i += n;
 			inHop += n;
 			if (inHop < hop) break;
@@ -706,7 +714,31 @@ struct PhoneSession::Impl {
 		}
 	}
 
-	void emit(PitchFrame const& f) {
+	/// Whether a tone is too quiet to be this phone's singer (setMinLevel()). The note being sung may fade to kFadeDb below
+	/// that, so that it does not break up as it ends; another note (a semitone or more away) may not, so that the singer
+	/// nearby does not take over from it.
+	/// Goes by the last 20 ms, not by the level the app shows: that falls slowly, and for a moment after the singer stops it
+	/// would let the one nearby through as if they were as loud.
+	bool isTooQuiet(float freq) {
+		double const level = 20.0 * std::log10(std::max(hopPeak, lastHopPeak));  // -infinity for digital silence
+		lastHopPeak = std::exchange(hopPeak, 0.0f);
+		double const min = minLevelDb;
+		if (freq <= 0.0f || min <= kNoMinLevelDb) {
+			noteFreq = 0.0f;
+			return false;
+		}
+		bool const sameNote = noteFreq > 0.0f && std::abs(12.0 * std::log2(freq / noteFreq)) < 1.0;
+		bool const quiet = !(level >= (sameNote ? min - kFadeDb : min));
+		noteFreq = quiet ? 0.0f : freq;
+		return quiet;
+	}
+
+	void emit(PitchFrame f) {
+		bool const tooQuiet = isTooQuiet(f.freq);
+		if (tooQuiet) {
+			f.freq = 0.0f;
+			f.stableDb = -200.0f;
+		}
 		bool const sending = mode == SendMode::Pitch && !muted;
 		// Not sending: forget the recent frames, so the first packet after resuming repeats none from before
 		if (!sending) recent.clear();
@@ -721,8 +753,9 @@ struct PhoneSession::Impl {
 				try { dc->send(packet.data(), packet.size()); sent = 2; } catch (std::exception const&) {}
 			}
 		}
-		double peak = analyzer.getPeak();
+		double const peak = analyzer.getPeak();
 		std::lock_guard<std::mutex> l(statusMutex);
+		st.tooQuiet = tooQuiet;
 		st.freq = f.freq;
 		st.stableDb = f.stableDb;
 		st.peakDb = std::isfinite(peak) ? static_cast<float>(std::max(peak, -200.0)) : -200.0f;
@@ -791,6 +824,10 @@ void PhoneSession::setMuted(bool muted) {
 
 void PhoneSession::setHighBitrate(bool high) {
 	if (self->highBitrate.exchange(high) != high) self->log(std::string("Voice bit rate: ") + std::to_string((high ? kHighBitrate : kBitrate) / 1000) + " kbit/s");
+}
+
+void PhoneSession::setMinLevel(float db) {
+	self->minLevelDb = db;
 }
 
 PhoneStatus PhoneSession::status() const {

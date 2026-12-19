@@ -44,6 +44,7 @@ struct PhoneStatus {
 	float freq = 0.0f;       ///< Latest detected pitch, Hz (0 = none)
 	float stableDb = -200.0f;
 	float peakDb = -200.0f;  ///< Input level
+	bool tooQuiet = false;   ///< Pitch mode: a tone was found, but is not sent: quieter than setMinLevel()
 	std::uint64_t framesSent = 0;        ///< Pitch frames
 	std::uint64_t audioPacketsSent = 0;  ///< 20 ms Opus packets
 };
@@ -66,6 +67,11 @@ class PhoneSession {
 	/// Sends the voice (audio mode) at 96 instead of 32 kbit/s: better for music, but a lost packet is only concealed, not
 	/// recovered from the next one. Off at first. Any hub can play both, and it can change at any time.
 	void setHighBitrate(bool high);
+	/// Pitch mode: a tone counts only while the input level is at least this, so that someone singing nearby is not taken for
+	/// this phone's singer; quieter ones are sent as silence. The level is that of the loudest sample of the last 20 ms, in
+	/// dBFS, much as PhoneStatus::peakDb shows it. A note that has begun may fade a little below it. Off at first (-200 or
+	/// less). It can change at any time.
+	void setMinLevel(float db);
 	/// Log lines since the last call (oldest first; bounded).
 	std::vector<std::string> drainLog();
 	std::uint16_t port() const;

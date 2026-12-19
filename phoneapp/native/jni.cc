@@ -138,17 +138,21 @@ JNIEXPORT void JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_setHi
 	session(handle).setHighBitrate(high);
 }
 
+JNIEXPORT void JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_setMinLevel(JNIEnv*, jobject, jlong handle, jfloat db) {
+	session(handle).setMinLevel(db);
+}
+
 /// [state, hub, assigned colour, last error, mode ("pitch"/"audio"/"idle"), muted ("true"/"false")]
 JNIEXPORT jobjectArray JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_statusText(JNIEnv* env, jobject, jlong handle) {
 	auto st = session(handle).status();
 	return toArray(env, {netmike::toString(st.state), st.hub, st.colour, st.error, netmike::toString(st.mode), st.muted ? "true" : "false"});
 }
 
-/// [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent]
+/// [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent, too quiet (1/0)]
 JNIEXPORT jdoubleArray JNICALL Java_io_github_appleturnover8_netmike_NetMikeNative_statusNumbers(JNIEnv* env, jobject, jlong handle) {
 	auto st = session(handle).status();
 	jdouble values[] = {static_cast<jdouble>(st.port), static_cast<jdouble>(st.slot), st.freq, st.stableDb, st.peakDb,
-	  static_cast<jdouble>(st.framesSent), static_cast<jdouble>(st.audioPacketsSent)};
+	  static_cast<jdouble>(st.framesSent), static_cast<jdouble>(st.audioPacketsSent), st.tooQuiet ? 1.0 : 0.0};
 	constexpr jsize n = sizeof values / sizeof values[0];
 	jdoubleArray arr = env->NewDoubleArray(n);
 	if (arr) env->SetDoubleArrayRegion(arr, 0, n, values);

@@ -11,3 +11,12 @@ if(NOT MSVC)
 endif()
 add_test(NAME send_modes COMMAND send_modes_test)
 set_tests_properties(send_modes PROPERTIES TIMEOUT 120)
+
+# min_level_test: PhoneSession::setMinLevel(), which ignores notes quieter than that. One phone session, no hub
+add_executable(min_level_test min_level_test.cc)
+target_link_libraries(min_level_test PRIVATE netmike::phone)
+if(NOT MSVC)
+	target_compile_options(min_level_test PRIVATE -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion)
+endif()
+add_test(NAME min_level COMMAND min_level_test)
+set_tests_properties(min_level PROPERTIES TIMEOUT 60)

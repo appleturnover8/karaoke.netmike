@@ -11,6 +11,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -112,7 +112,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                 return@Surface
             }
             if (showingOptions) {
-                OptionsScreen(settings, controller, onBack = { showingOptions = false })
+                OptionsScreen(ui, settings, controller, onBack = { showingOptions = false })
                 return@Surface
             }
             if (typingCode) {
@@ -172,7 +172,7 @@ fun App(controller: MikeController, onExit: () -> Unit) {
                         )
                         if (!ui.running && settings.code.isNotBlank()) ReconnectButton(settings.hub, onClick = controller::start)
                         ui.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        if (ui.mic.isNotEmpty() || ui.state == "Streaming" && ui.mode == "idle") PitchCard(ui, colourArgb(ui.assignedColour) ?: micColour(settings.colour)?.argb)
+                        if (ui.mic.isNotEmpty() || ui.state == "Streaming" && ui.mode == "idle") PitchCard(ui, colourArgb(ui.assignedColour) ?: micColour(settings.colour)?.argb, settings.minLevelDb, onMeterClick = { showingOptions = true })
                     }
                 }
             }
@@ -368,7 +368,7 @@ private fun MuteButton(ui: MikeUi, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PitchCard(ui: MikeUi, argb: Long?) {
+private fun PitchCard(ui: MikeUi, argb: Long?, minLevelDb: Int, onMeterClick: () -> Unit) {
     val colour = argb?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -385,7 +385,7 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                     ui.mode == "idle" ->
                         Text("waiting for a song", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ui.silent ->
-                        Text(if (ui.mode == "audio") "quiet" else "silent", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(if (ui.mode == "audio") "quiet" else if (ui.tooQuiet) "too quiet" else "silent", fontSize = 18.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ui.mode == "audio" ->
                         Text("chatting", fontSize = 18.sp, fontStyle = FontStyle.Italic, maxLines = 1)
                     else ->
@@ -397,14 +397,30 @@ private fun PitchCard(ui: MikeUi, argb: Long?) {
                 val level = if (ui.peakDb > -100f) "${ui.peakDb.toInt()} dB" else "–"
                 Text(if (ui.mic.isEmpty()) "Microphone off" else "Level $level", style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
-            // Input level: -60 dB .. 0 dB
-            if (ui.mic.isNotEmpty()) LinearProgressIndicator(
-                progress = { ((ui.peakDb + 60f) / 60f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // Tapping it opens Options, where its marker is set
+            if (ui.mic.isNotEmpty()) LevelMeter(ui.peakDb, minLevelDb, Modifier.clickable(onClickLabel = "Set the marker", onClick = onMeterClick))
             // Only pitch mode has pitch to draw
             if (ui.mode == "pitch") PitchGraph(ui.pitchHistory, colour, Modifier.fillMaxWidth().height(120.dp))
         }
+    }
+}
+
+/**
+ * The input level, -60 dB .. 0 dB, with a marker at [minLevelDb] (none if that is off): notes are ignored while the level
+ * is left of it, and the bar is grey then.
+ */
+@Composable
+fun LevelMeter(peakDb: Float, minLevelDb: Int, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val on = minLevelDb > MIN_LEVEL_OFF
+    val bar = if (on && peakDb < minLevelDb) scheme.outline else scheme.primary
+    Canvas(modifier.fillMaxWidth().height(24.dp)) {
+        fun x(db: Float) = size.width * ((db + 60f) / 60f).coerceIn(0f, 1f)
+        val thick = 6.dp.toPx()
+        val top = (size.height - thick) / 2
+        drawRect(scheme.surfaceContainerHighest, Offset(0f, top), Size(size.width, thick))
+        drawRect(bar, Offset(0f, top), Size(x(peakDb), thick))
+        if (on) drawLine(scheme.tertiary, Offset(x(minLevelDb.toFloat()), 0f), Offset(x(minLevelDb.toFloat()), size.height), 3.dp.toPx())
     }
 }
 

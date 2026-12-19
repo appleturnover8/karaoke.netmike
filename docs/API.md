@@ -1006,6 +1006,7 @@ netmike::PhoneSession session(o);                    // Listens on 47300 and adv
 session.feed(samples, count, lastSampleUs);
 session.setMuted(true);                              // Any thread; tells the hub at once
 session.setHighBitrate(true);                        // Any thread; the voice at 96 instead of 32 kbit/s
+session.setMinLevel(-35.0f);                         // Any thread; notes below this input level (dB) are sent as silence
 netmike::PhoneStatus s = session.status();           // State, hub, slot, colour, mode, pitch, level, counters
 ```
 
@@ -1108,6 +1109,7 @@ mDNS needed, only a network interface that is up. It is built with the rest (`-D
 
 `send_modes_test` changes between pitch, audio and idle mode and checks what the phone sends and what the game gets,
 that an idle phone stays connected, and that a phone which does not know idle mode is asked for pitch.
+`min_level_test` checks that a phone with a minimum level (`setMinLevel()`) hears its own singer and not a quieter one nearby.
 
 ### 10.6 Troubleshooting
 

@@ -11,6 +11,7 @@ Net Mike turns your phone or tablet into a microphone for your computer: for kar
 * In a karaoke game, your phone works out the notes you sing and sends only those, not your voice, so there is little delay.
 * It can use the same pitch detection as Performous, UltraStar Deluxe or Vocaluxe, whichever the game asks for.
 * Between songs, the game can ask for your voice instead, to chat through its speakers.
+* An option to ignore quiet notes, so that your phone does not pick up the person singing beside you.
 * Options for better sound and for noise suppression when it sends your voice.
 * The app always shows what it is sending, and only you control its Mute button.
 * Choose your own player name and colour.

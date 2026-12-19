@@ -62,6 +62,7 @@ class DesktopPlatform : Platform {
         noiseSuppression = prefs.getBoolean("noiseSuppression", false),
         dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
         micOffWhenIdle = prefs.getBoolean("micOffWhenIdle", false),
+        minLevelDb = prefs.getInt("minLevelDb", MIN_LEVEL_OFF),
     )
 
     override fun saveSettings(settings: MikeSettings) {
@@ -75,6 +76,7 @@ class DesktopPlatform : Platform {
         prefs.putBoolean("noiseSuppression", settings.noiseSuppression)
         prefs.putBoolean("dimWhenSinging", settings.dimWhenSinging)
         prefs.putBoolean("micOffWhenIdle", settings.micOffWhenIdle)
+        prefs.putInt("minLevelDb", settings.minLevelDb)
         prefs.flush()
     }
 }

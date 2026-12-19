@@ -28,6 +28,10 @@ data class MikeUi(
     val freq: Float = 0f,
     val stableDb: Float = -200f,
     val peakDb: Float = -200f,
+    /** The highest [peakDb] of the last [MikeController.RECENT_POLLS] */
+    val recentPeakDb: Float = -200f,
+    /** Pitch mode: a note is heard, but ignored as quieter than [MikeSettings.minLevelDb] */
+    val tooQuiet: Boolean = false,
     /** What the hub asked for: "pitch" (singing), "audio" (chatting) or "idle" (nothing, for now) */
     val mode: String = "pitch",
     /** Sending nothing. Kept across sessions: the user's choice, not the hub's. */
@@ -115,6 +119,20 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
     /** While connected, [followConnection] turns the microphone off or on */
     fun setMicOffWhenIdle(on: Boolean) = saveOption { it.copy(micOffWhenIdle = on) }
 
+    /** Works at once, also while connected. [MIN_LEVEL_OFF]: ignores nothing */
+    fun setMinLevel(db: Int) {
+        saveOption { it.copy(minLevelDb = db.coerceIn(MIN_LEVEL_OFF, MIN_LEVEL_MAX)) }
+        if (handle != 0L) sendMinLevel(handle)
+    }
+
+    private fun sendMinLevel(h: Long) {
+        val db = _settings.value.minLevelDb
+        NetMikeNative.setMinLevel(h, if (db <= MIN_LEVEL_OFF) -200f else db.toFloat())
+    }
+
+    /** Never dims the screen, whoever sings: for setting the level, which takes singing while looking at the meter */
+    var keepLit = false
+
     /** The user touched the screen: light it for [TOUCH_LIGHTS], also while singing. */
     fun userActive() {
         lastTouch = TimeSource.Monotonic.markNow()
@@ -133,7 +151,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         else if (!_ui.value.silent) lastSound = TimeSource.Monotonic.markNow()
         val singing = lastSound?.let { it.elapsedNow() < DIM_UNTIL_SILENT } == true
         val touched = lastTouch?.let { it.elapsedNow() < TOUCH_LIGHTS } == true
-        dim(_settings.value.dimWhenSinging && singing && !touched)
+        dim(_settings.value.dimWhenSinging && singing && !touched && !keepLit)
     }
 
     /** Unlike [updateSettings], also while connected */
@@ -193,6 +211,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         handle = h
         micRate = rate
         NetMikeNative.setHighBitrate(h, s.highBitrate)
+        sendMinLevel(h)
         val port = NetMikeNative.statusNumbers(h)[0].toInt()
         platform.saveSettings(s)
         _ui.value = MikeUi(running = true, state = "Listening", port = port, muted = _ui.value.muted)
@@ -246,7 +265,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         mic = null
         levels.clear()
         chattingPolls = 0
-        _ui.update { it.copy(mic = "", peakDb = -200f, chatting = false) }
+        _ui.update { it.copy(mic = "", peakDb = -200f, recentPeakDb = -200f, tooQuiet = false, chatting = false) }
     }
 
     private fun micOn(h: Long, suppressNoise: Boolean) {
@@ -315,7 +334,8 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
             it.copy(
                 state = text[0], hub = text[1], assignedColour = text[2], error = text[3],
                 port = num[0].toInt(), slot = num[1].toInt(), freq = freq, stableDb = num[3].toFloat(),
-                peakDb = peakDb,
+                peakDb = peakDb, recentPeakDb = levels.takeLast(RECENT_POLLS).maxOrNull() ?: -200f,
+                tooQuiet = mic != null && num[7] != 0.0,
                 mode = text[4], muted = text[5] == "true", chatting = chatting,
                 pitchHistory = (it.pitchHistory + freq).takeLast(HISTORY),
                 log = if (lines.isEmpty()) it.log else (it.log + lines).takeLast(LOG_LINES),
@@ -348,6 +368,7 @@ class MikeController(private val platform: Platform, private val scope: Coroutin
         const val HISTORY = 200         // 10 s at one poll per 50 ms
         const val LOG_LINES = 60
         const val BACKGROUND_POLLS = 200  // 10 s
+        const val RECENT_POLLS = 60       // 3 s
         const val TALK_DB = 12f
         const val HOLD_POLLS = 8          // 0.4 s
         /** A game that was closed has another code when it starts again, so waiting for ever is no use */

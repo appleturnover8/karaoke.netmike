@@ -168,6 +168,7 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         noiseSuppression = prefs.getBoolean("noiseSuppression", false),
         dimWhenSinging = prefs.getBoolean("dimWhenSinging", true),
         micOffWhenIdle = prefs.getBoolean("micOffWhenIdle", false),
+        minLevelDb = prefs.getInt("minLevelDb", MIN_LEVEL_OFF),
     )
 
     override fun saveSettings(settings: MikeSettings) {
@@ -177,7 +178,7 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
             .putBoolean("highBitrate", settings.highBitrate)
             .putBoolean("noiseSuppression", settings.noiseSuppression)
             .putBoolean("dimWhenSinging", settings.dimWhenSinging)
-            .putBoolean("micOffWhenIdle", settings.micOffWhenIdle).apply()
+            .putBoolean("micOffWhenIdle", settings.micOffWhenIdle).putInt("minLevelDb", settings.minLevelDb).apply()
     }
 
     private companion object {

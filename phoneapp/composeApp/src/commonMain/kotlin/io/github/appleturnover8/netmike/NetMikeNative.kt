@@ -37,10 +37,13 @@ expect object NetMikeNative {
     /** Sends the voice at 96 instead of 32 kbit/s. Off until set; it can change at any time. */
     fun setHighBitrate(handle: Long, high: Boolean)
 
+    /** Pitch mode: sends notes while the level is below [db] as silence. -200, none, until set; it can change at any time. */
+    fun setMinLevel(handle: Long, db: Float)
+
     /** [state, hub, assigned colour, last error, mode ("pitch"/"audio"/"idle"), muted ("true"/"false")] */
     fun statusText(handle: Long): Array<String>
 
-    /** [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent] */
+    /** [port, slot, freq Hz, stable dB, peak dB, pitch frames sent, audio packets sent, too quiet (1/0)] */
     fun statusNumbers(handle: Long): DoubleArray
 
     /** Log lines since the last call. */

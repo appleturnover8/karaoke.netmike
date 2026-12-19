@@ -21,7 +21,7 @@ interface MicSource {
  * Saved as soon as they change. [code]: as scanned or typed (normalised when used); [hub]: the name of the computer it
  * pairs with, if known; [nameChosen]: the user has edited [name], so it is never replaced by a default, and
  * [colourChosen] the same for [colour]. The options [highBitrate] and [noiseSuppression] are for voice mode only; [dimWhenSinging] is for both modes;
- * [micOffWhenIdle] for neither.
+ * [micOffWhenIdle] for neither; [minLevelDb] is for pitch mode only.
  */
 data class MikeSettings(
     val name: String = "",
@@ -34,7 +34,13 @@ data class MikeSettings(
     val noiseSuppression: Boolean = false,
     val dimWhenSinging: Boolean = true,
     val micOffWhenIdle: Boolean = false,
+    val minLevelDb: Int = MIN_LEVEL_OFF,  // Quieter notes are ignored
 )
+
+/** [MikeSettings.minLevelDb] for ignoring nothing: the bottom of the level meter */
+const val MIN_LEVEL_OFF = -60
+/** The most [MikeSettings.minLevelDb] can be: above it, hardly anyone's singing would count */
+const val MIN_LEVEL_MAX = -6
 
 /** What differs between Android and the desktop. All calls happen on the UI thread. */
 interface Platform {

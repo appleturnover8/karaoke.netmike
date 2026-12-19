@@ -68,8 +68,12 @@ Below, "the hub" is what the app connects to: `testhub`, a karaoke game such as 
      microphone is sent all the same while it is "quiet": only Mute stops that. While Idle it shows "waiting for a
      song": the microphone stays on, for the meter and so that the next song starts at once, but nothing is analysed
      or sent. An option turns it off (see 8).
-  8. Options, in the ⋮ menu at the top right, has four switches. They work at once and are remembered. The first two,
-     off at first, are for voice mode; pitch mode never uses them: they would change what the pitch analysis hears.
+  8. Options, in the ⋮ menu at the top right, has a slider and four switches. They work at once and are remembered.
+     The first two switches, off at first, are for voice mode; pitch mode never uses them: they would change what the
+     pitch analysis hears.
+       - Ignore Quiet Notes, off at first, for pitch mode: notes are sent as silence while the level is below a marker on
+         the meter, so that the phone does not pick up someone singing nearby. A note that has begun may fade 6 dB below
+         it. The main screen's meter has the marker too, and says "too quiet"; tapping that meter opens Options.
        - Higher Bitrate Sound: Opus at 96 instead of 32 kbit/s, as music rather than speech, without error correction.
        - Noise Suppression: the device's own, on the microphone source Android has for calls (VOICE_COMMUNICATION). How
          well it works, and how loud it is, depends on the device. Greyed out if it has none.
