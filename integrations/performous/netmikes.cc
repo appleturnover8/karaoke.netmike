@@ -301,7 +301,9 @@ void updateSendMode(Audio& audio) {
 	if (!s.running) return;
 	bool const singing = audio.isSinging();
 	SendMode mode = singing ? SendMode::Pitch : SendMode::Idle;  // Pitch while paused too: an idle phone may take a moment to resume
-	if (config["audio/pass-through"].b() && (!singing || audio.isPaused())) mode = SendMode::Audio;
+	// Only On sends voice: Singing Only plays the microphones during a song, when the phones send pitch, not voice
+	auto const passThrough = static_cast<PassThroughMode>(config["audio/pass-through"].ui());
+	if (passThrough == PassThroughMode::On && (!singing || audio.isPaused())) mode = SendMode::Audio;
 	if (s.mode == mode && s.modeSlots == s.slots) return;
 	auto hub = currentHub();
 	for (std::size_t slot = 0; slot < s.slots; ++slot) hub->setMode(slot, mode);
